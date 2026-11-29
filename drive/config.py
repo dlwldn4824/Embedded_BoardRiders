@@ -85,6 +85,7 @@ MIN_THROTTLE = 0.28           # 0.25 는 실차에서 교차로 감속 중 바�
 MAX_THROTTLE = 0.5
 INTERSECTION_THROTTLE = 0.32  # 교차로 감속 직진 속도. 0.28 은 실차에서 멈춰 섰다
 INTERSECTION_MAX_FRAMES = 120  # 감속 직진 최대 프레임 수(6초), 넘으면 정지. 속도를 낮춰 4초에서 늘림
+INTERSECTION_MAX_FRAMES_WIDE = 240  # 넓은 바깥 도로(중간 띠 폭 WIDE_ROAD_MID_PX 이상)에서 감속 직진 최대 (12초)
 
 # ---------------------------------------------------------------- 모터 / 부저 (gpiozero BCM 번호)
 PWMA, AIN1, AIN2 = 18, 22, 27   # A = 왼쪽 바퀴

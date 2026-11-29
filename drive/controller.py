@@ -846,7 +846,13 @@ class Controller:
             return self._turning(INTERSECTION, edges=edges)
         # 직진 표지판 또는 표지판 없음: 감속 직진, INTERSECTION_MAX_FRAMES를 넘으면 정지
         self._cross_frames += 1
-        if self._cross_frames > self.cfg.INTERSECTION_MAX_FRAMES:
+        limit = self.cfg.INTERSECTION_MAX_FRAMES
+        w = self._widths[1] if self._widths and len(self._widths) > 1 else None
+        if w and w >= getattr(self.cfg, "WIDE_ROAD_MID_PX", 230):
+            # 넓은 바깥 도로에서 옆길 입구·횡단보도를 직진으로 지날 때는 가까운 띠가 오래 "--" 라 교차로가 길다
+            # (실차 run_20261129_203904: 6초 넘어 횡단보도 위에서 정지, 밀어 주니 감)
+            limit = getattr(self.cfg, "INTERSECTION_MAX_FRAMES_WIDE", limit)
+        if self._cross_frames > limit:
             if self._deferred_turn in ("LEFT", "RIGHT"):
                 # 교차로를 한참 직진했는데도 끝나지 않는다 (T자). 직진 중 받아 둔 회전 방향으로 돈다
                 # (실차 run_060243: 우회전 표지판이 직진 중에 확정돼 보류됐고, 교차로 안에서 정지)

@@ -1321,3 +1321,14 @@ def test_same_sign_opposite_read_is_dropped_when_turn_starts():
     assert c._deferred_turn == "RIGHT"
     c._start_turn("LEFT", 5, "시험")
     assert c._deferred_turn is None
+
+
+def test_wide_road_crossing_lasts_longer_before_stop():
+    """넓은 길 감속 직진은 INTERSECTION_MAX_FRAMES_WIDE 까지 간다 (실차 1129: 6초 만에 횡단보도 위에서 정지)."""
+    c = make()
+    w = [290, 270, 190]
+    for _ in range(10):
+        c.update(LANE, 0.0, ["LR", "LR", "LR"], widths=w)
+    acts = [c.update(INTERSECTION, None, ["--", "LR", "LR"], widths=w).action
+            for _ in range(config.INTERSECTION_MAX_FRAMES + 20)]
+    assert "STOP" not in acts
