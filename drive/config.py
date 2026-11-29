@@ -220,6 +220,9 @@ WIDE_LEFT_ENTRY_ADJ = -6       # 18cm 길은 21cm 보다 중앙이 1.5cm 가까�
 # 위를 적용할 회전 방향. 일찍 돈 것은 우회전(빨강 경로)뿐이고, 첫 좌회전(오른쪽 바깥 도로 -> 18cm)은 원래 늦는 편이라
 # 같이 늦추면 너무 늦게 돌아 도로를 벗어났다 (실차 run_20261116_005205)
 NEAR_CUT_EXTRA_DIRS = ("RIGHT",)
+# 회전 전 직진(ENTRY) 중 차선이 보이면 PID_P x 오차 x 이 배율로 약하게 차선을 따라간다 (최대 ENTRY_STEER_MAX). 0 이면 예전처럼 곧게
+ENTRY_STEER_GAIN = 0.5
+ENTRY_STEER_MAX = 0.4
 TURN_FRAMES = 25               # 최소 회전 프레임 (실차 약 35도/s, 17Hz 에서 약 50도). 12 는 25도라 대각선을 새 길로 보고 끝낼 수 있었다
 TURN_DONE_CONFIRM = 3          # 새 길이 정면에 보이는 것이 이만큼 연속이어야 회전을 끝낸다
 TURN_STEERING = 1.0             # pivot: 1.0 이면 안쪽 바퀴 정지

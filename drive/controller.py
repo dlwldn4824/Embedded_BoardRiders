@@ -461,6 +461,8 @@ class Controller:
         self._stuck = self._kick = 0
         self._last_view = None
         self._turn = [direction, "ENTRY", 0, entry_frames or self.cfg.TURN_ENTRY_FRAMES]
+        # 넓은 바깥 도로 옆길 회전(커브 직후에 나오는 곳)만 진입 직진 중 차선을 약하게 따라간다 (ENTRY_STEER_GAIN)
+        self._entry_follow = why.startswith("넓은 길") or "넓은 길" in why
         self.pending_turn = None
         w = self._widths[1] if getattr(self, "_widths", None) and len(self._widths) > 1 and self._widths[1] else None
         if w:
@@ -608,7 +610,14 @@ class Controller:
                     entry = n + 1
             if n + 1 >= entry:
                 self._turn[1:3] = ["ARC" if self._seek else "SPIN", 0]
-            return Command(throttle=self._slow(cfg.INTERSECTION_THROTTLE), steering=0.0, action="TURN")
+            # 차선이 보이면 직진하는 동안에도 약하게 차선을 따라 차를 바로 세운다. 커브를 막 나와 비스듬한 채 조향 0 으로 가면
+            # 그 각도대로 돌아 회전이 어긋났다 (실차 1129: 곧게 들어오면 잘 도는데 커브 뒤에는 이상하게 돎)
+            steer = 0.0
+            g = getattr(cfg, "ENTRY_STEER_GAIN", 0.0)
+            if g and getattr(self, "_entry_follow", False) and state in PID_STATES and error is not None:
+                lim = getattr(cfg, "ENTRY_STEER_MAX", 0.4)
+                steer = clamp(cfg.PID_P * error * g, -lim, lim)
+            return Command(throttle=self._slow(cfg.INTERSECTION_THROTTLE), steering=steer, action="TURN")
         if phase == "ARC":
             # 옆으로 살짝 꺾으며 전진한다. 회전할 쪽 초록 경계가 가까운 띠에 다시 보이고 앞쪽(중간 띠)에 새 길의 양쪽
             # 경계가 보이면 라인 트레이싱(PID)으로 넘어간다
