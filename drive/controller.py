@@ -1140,6 +1140,13 @@ class Controller:
                         # 들어가 직진 중 선을 넘는다. 그동안은 핸들을 곧게 둔다
                         steering = 0.0
                     k = getattr(self.cfg, "CENTER_K", 0.0)
+                    dis = getattr(self.cfg, "NEAR_DISAGREE", 0.0)
+                    if dis and near is not None and abs(near - error) > dis and near * error < 0:
+                        # 차 위치 추정(가까운·중간 띠 중앙을 이은 선)이 내다본 오차와 반대 방향으로 크게 다르면 추정이 틀린 것이다.
+                        # 한쪽 경계만 보일 때 각 띠 중앙을 '경계 + 익힌 폭/2' 로 정하는데, 넓은 길에서 좁은 길로 돌면 익힌 폭이
+                        # 안 맞아 띠마다 어긋난다. 실차 run_20261129_233338: 회전 뒤 336 프레임 중 200 프레임 조향이 오차와
+                        # 반대여서 회전을 마저 못 하고 경계를 밟으며 지그재그로 감
+                        near = None
                     if k and near is not None and state in PID_STATES and not self._post_turn:
                         # 내다본 오차만 쓰면 차가 이미 그쪽을 향할 때 치우쳐 있어도 "가운데"로 나온다. 커브에서 안쪽으로
                         # 파고들거나(sim) 바깥 테두리로 밀려(실차) 표지판·교차로를 놓쳤다. 차 위치의 치우침도 더한다

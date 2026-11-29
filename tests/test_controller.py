@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from drive import config  # noqa: E402
 from drive.controller import Controller  # noqa: E402
 from drive.signs import SignEvent, SignInterpreter  # noqa: E402
-from drive.vision import INTERSECTION, LANE, LOST  # noqa: E402
+from drive.vision import INTERSECTION, LANE, LOST, ONE_SIDE  # noqa: E402
 
 
 def make():
@@ -1348,3 +1348,12 @@ def test_near_cut_delay_counts_from_first_intersection_frame():
     assert c._turn is not None
     assert c._turn[3] == config.TURN_ENTRY_FRAMES + config.NEAR_CUT_EXTRA_ENTRY - 30 - 1 or \
         abs(c._turn[3] - (config.TURN_ENTRY_FRAMES + config.NEAR_CUT_EXTRA_ENTRY - 30)) <= 2
+
+
+def test_car_position_estimate_ignored_when_it_contradicts_lane_error():
+    """차 위치 추정(near)이 내다본 오차와 반대 방향으로 크게 다르면 쓰지 않는다: 도로가 오른쪽이면 오른쪽으로 조향
+    (실차 run_20261129_233338: 회전 뒤 조향이 오차와 반대여서 지그재그)."""
+    c = make()
+    for _ in range(80):
+        cmd = c.update(ONE_SIDE, 0.30, ["L-", "L-", "LR"], near=-0.70)
+    assert cmd.action == "PID" and cmd.steering > 0
