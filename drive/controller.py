@@ -840,7 +840,10 @@ class Controller:
                 # 이 교차로는 가까운 띠 경계만 화면 밖으로 잘리고 중간·먼 띠는 양쪽 경계가 보일 때(--/LR/LR) 잡혔다: 옆길이 아직
                 # 앞이다 (띠 21/26/34cm 앞, 옆길 폭 18~21cm). 실차 run_20261115_232905 등: 그대로 진입을 세면 3~5초 일찍 돌아
                 # 안쪽 모서리를 밟았다
-                entry = self.cfg.TURN_ENTRY_FRAMES + getattr(self.cfg, "NEAR_CUT_EXTRA_ENTRY", 0)
+                # 늦추기는 교차로로 처음 잡힌 순간부터 센다. 그 뒤 '표지판 아직 멂' 등으로 회전 시작이 미뤄졌으면 그만큼 뺀다
+                # (실차 run_20261129_231956: 1.5초 미뤄진 뒤 85 프레임을 새로 세어 옆길을 지나침)
+                waited = max(0, self._run_frames - getattr(self, "_near_cut_at", self._run_frames))
+                entry = self.cfg.TURN_ENTRY_FRAMES + max(0, getattr(self.cfg, "NEAR_CUT_EXTRA_ENTRY", 0) - waited)
                 why = "교차로 (가까운 띠만 잘림: 늦게)"
             elif not tend and not late and self.pending_turn == "LEFT":
                 w = self._widths[1] if self._widths and len(self._widths) > 1 else None
@@ -991,6 +994,7 @@ class Controller:
         # 교차로로 처음 잡힌 순간 가까운 띠만 잘린 모양(--/LR/LR)이었는지 기억한다 (회전 진입을 늘린다)
         if state == INTERSECTION and self._prev_vis_state != INTERSECTION:
             self._near_cut = bool(edges and len(edges) >= 3 and edges[0] == "--" and all(e == "LR" for e in edges[1:]))
+            self._near_cut_at = self._run_frames
         elif state != INTERSECTION and self._turn is None and not self._cross_frames:
             self._near_cut = False
         self._prev_vis_state = state

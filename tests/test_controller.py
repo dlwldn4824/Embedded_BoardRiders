@@ -1332,3 +1332,19 @@ def test_wide_road_crossing_lasts_longer_before_stop():
     acts = [c.update(INTERSECTION, None, ["--", "LR", "LR"], widths=w).action
             for _ in range(config.INTERSECTION_MAX_FRAMES + 20)]
     assert "STOP" not in acts
+
+
+def test_near_cut_delay_counts_from_first_intersection_frame():
+    """가까운 띠만 잘린 교차로의 늦추기는 처음 잡힌 순간부터 센다: 그 뒤 회전 시작이 미뤄진 프레임만큼 줄어든다
+    (실차 run_20261129_231956)."""
+    c = make()
+    c.pending_turn = "RIGHT"
+    for _ in range(10):
+        c.update(LANE, 0.0, ["LR", "LR", "LR"])
+    c.update(INTERSECTION, None, ["--", "LR", "LR"])   # 교차로로 처음 잡힘 (가까운 띠만 잘림)
+    c._turn = None
+    c._run_frames += 30                                # 30 프레임 미뤄진 것처럼
+    c._intersection(["--", "-R", "LR"])
+    assert c._turn is not None
+    assert c._turn[3] == config.TURN_ENTRY_FRAMES + config.NEAR_CUT_EXTRA_ENTRY - 30 - 1 or \
+        abs(c._turn[3] - (config.TURN_ENTRY_FRAMES + config.NEAR_CUT_EXTRA_ENTRY - 30)) <= 2
