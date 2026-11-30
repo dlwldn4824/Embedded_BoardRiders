@@ -139,6 +139,43 @@ def test_red_without_crosswalk_stops_at_intersection_entry():
     assert run(c, 1, INTERSECTION, None) == ["CROSS"]
 
 
+def test_red_confirmed_just_after_entering_intersection_stops_there():
+    """신호등이 교차로 건너편에 있어 교차로에 들어선 뒤에야 빨간불이 확정되면(직진 RED_CROSS_GRACE_FRAMES 안) 그 자리에서 선다
+    (실차 run_20261130_230835: 직진 1.4초째 확정, 빨간불에 지나감). 그보다 늦거나, 직전에 초록불을 봤으면 그대로 지나간다."""
+    c = make()
+    run(c, 29, INTERSECTION, None)                  # 직진 1.4초째
+    c.on_sign(ev("LIGHT", "RED"))
+    assert run(c, 5, INTERSECTION, None) == ["RED"] * 5
+    c.on_sign(ev("LIGHT", "GREEN"))
+    assert run(c, 1, INTERSECTION, None) == ["CROSS"]
+    late = make()
+    run(late, config.RED_CROSS_GRACE_FRAMES + 5, INTERSECTION, None)
+    late.on_sign(ev("LIGHT", "RED"))
+    assert "RED" not in run(late, 5, INTERSECTION, None)
+    green = make()
+    green.on_sign(ev("LIGHT", "GREEN"))             # 초록불에 들어섰다가 신호가 바뀜
+    run(green, 10, INTERSECTION, None)
+    green.on_sign(ev("LIGHT", "RED"))
+    assert "RED" not in run(green, 5, INTERSECTION, None)
+
+
+def test_wide_road_left_turn_pivots_earlier_after_far_corner():
+    """넓은 바깥 도로에서 시작한 좌회전은 건너편 모서리에 맞춘 회전 시점을 ENTRY_SYNC_WIDE_LEFT_ADJ 만큼 당긴다
+    (실차 run_20261130_230835: 섬이 가까운 띠에 닿은 채 돌아 2초 동안 초록만 보며 밀었다). 우회전·좁은 길은 그대로."""
+    def entry_after_mid_corner(direction, mid_w):
+        c = make()
+        c._widths = [264, mid_w, 240]
+        c._start_turn(direction, 100, "교차로", ["--", "--", "LR"])
+        side = "L" if direction == "LEFT" else "R"
+        c._edge_back[(1, side)] = 0                 # 건너편 모서리가 중간 띠에 방금 다시 보임
+        c._turning(INTERSECTION, 0.0, ["--", "L-" if side == "L" else "-R", "LR"])
+        return c._turn[3]
+    k = config.ENTRY_SYNC_MID
+    assert entry_after_mid_corner("LEFT", 250) == 1 + max(0, k + config.ENTRY_SYNC_WIDE_LEFT_ADJ)
+    assert entry_after_mid_corner("RIGHT", 250) == 1 + k
+    assert entry_after_mid_corner("LEFT", 189) == 1 + k
+
+
 def test_red_stop_during_turn_entry_keeps_detector_running():
     # 옆길 회전을 정하고 직진(ENTRY)하다 교차로 입구에서 빨간불로 서면, 회전 중이라도 YOLO 를 쉬지 않는다 (신호 바뀜을 봐야 한다).
     # 빨간불이 꺼지면 남은 직진부터 이어 간다
@@ -173,8 +210,9 @@ def test_open_bands_before_intersection_state_keep_going_straight():
 
 def test_red_ignored_once_inside_intersection():
     # 교차로를 지나는 중에 빨간불로 바뀌거나 건너편 횡단보도가 보여도 서지 않고 빠져나간다
+    # (막 들어선 RED_CROSS_GRACE_FRAMES 안은 빨간불을 늦게 알아본 것으로 보고 선다: 위 test_red_confirmed_just_after_entering...)
     c = make()
-    run(c, 5, INTERSECTION, None)
+    run(c, config.RED_CROSS_GRACE_FRAMES + 5, INTERSECTION, None)
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
     assert "RED" not in run(c, 10, INTERSECTION, None)
@@ -242,6 +280,130 @@ def test_turn_sequence_at_intersection():
     acts = [c.update(LANE, 0.0, ["LR", "LR", "LR"]).action for _ in range(config.TURN_DONE_CONFIRM)]
     assert acts[:-1] == ["TURN"] * (config.TURN_DONE_CONFIRM - 1) and acts[-1] == "PID"
     assert c.pending_turn is None
+
+
+def _spin(direction):
+    """direction 표지판을 받고 교차로에서 ENTRY 를 지나 최소 회전(TURN_FRAMES)까지 돈 컨트롤러."""
+    c = make()
+    c.on_sign(ev("TURN", direction))
+    c.update(INTERSECTION, None)
+    run(c, config.TURN_ENTRY_FRAMES - 1, INTERSECTION, None)
+    run(c, config.TURN_FRAMES, INTERSECTION, None)
+    return c
+
+
+def test_spin_ends_when_near_and_mid_see_new_road():
+    """새 길이 좁아 먼 띠가 그 너머 교차로("--")를 봐도, 가까운·중간 띠가 새 길 양쪽 경계를 보고 오차가 작으면 회전을 끝낸다
+    (실차 run_20261129_234517: 1.6초 더 돌아 넘어간 뒤 블록 모서리를 밟음)."""
+    c = _spin("RIGHT")
+    acts = [c.update(LANE, -0.3, ["LR", "LR", "--"]).action for _ in range(config.TURN_DONE_CONFIRM)]
+    assert acts[:-1] == ["TURN"] * (config.TURN_DONE_CONFIRM - 1) and acts[-1] == "PID"
+
+
+def test_spin_keeps_going_when_near_road_is_off_center_or_one_sided():
+    for edges, err in ((["LR", "LR", "--"], -0.5), (["L-", "LR", "--"], -0.1)):
+        c = _spin("RIGHT")
+        acts = [c.update(LANE, err, edges).action for _ in range(config.TURN_DONE_CONFIRM + 2)]
+        assert set(acts) == {"TURN"}, (edges, err)
+
+
+def test_outer_push_raises_only_outer_wheel(monkeypatch):
+    """조향이 OUTER_PUSH_FULL 이상이면 바깥 바퀴만 OUTER_PUSH_MIN 으로 올리고 안쪽 바퀴는 원래 섞기 값 그대로 둔다
+    (실차 run_20261129_234517: 안쪽 바퀴가 거의 멈춘 채 바깥 0.33 은 차를 거의 못 돌렸고 0.37 은 돌렸다)."""
+    from drive.motors import mix
+    monkeypatch.setattr(config, "STEER_I", 0.0)
+    c = make()
+    cmd = c.update(LANE, 0.3)                       # 도로가 오른쪽 -> 오른쪽 조향
+    assert cmd.steering >= config.OUTER_PUSH_FULL
+    assert abs(cmd.throttle - config.OUTER_PUSH_MIN) < 1e-9
+    t0 = c.throttle_for(cmd.steering)
+    _, right = mix(t0, cmd.steering, config.TURN_MODE, config.INNER_MIN_THROTTLE, config.PIVOT_STEER)
+    assert abs(cmd.inner - right) < 1e-9 and cmd.inner < t0
+
+
+def test_outer_push_ramps_in_and_skips_small_steering(monkeypatch):
+    monkeypatch.setattr(config, "STEER_I", 0.0)
+    off = config.LANE_OFFSET
+    small = make().update(LANE, 0.04 / config.PID_P - off)          # 조향 0.04: 그대로
+    assert small.inner is None and abs(small.throttle - make().throttle_for(small.steering)) < 1e-9
+    mid_s = (config.OUTER_PUSH_FROM + config.OUTER_PUSH_FULL) / 2
+    c = make()
+    mid = c.update(LANE, mid_s / config.PID_P - off)                # 조향이 FROM 과 FULL 사이: 반만 올림
+    t0 = c.throttle_for(mid.steering)
+    assert abs(mid.throttle - (t0 + 0.5 * (config.OUTER_PUSH_MIN - t0))) < 1e-6 and mid.inner is not None
+
+
+def test_no_outer_push_in_speed_sign_zone(monkeypatch):
+    monkeypatch.setattr(config, "STEER_I", 0.0)
+    c = make()
+    c.on_sign(ev("SPEED", 0.6))
+    cmd = c.update(LANE, 0.3)
+    assert cmd.inner is None and cmd.throttle < config.OUTER_PUSH_MIN
+
+
+def test_steer_integral_grows_then_restarts_when_error_flips(monkeypatch):
+    """오차가 한쪽으로 남으면 조향이 커지고(최대 STEER_I_MAX 더함), 반대로 넘어가면 쌓인 값은 0부터 다시 쌓는다."""
+    monkeypatch.setattr(config, "OUTER_PUSH_MIN", 0.0)
+    c = make()
+    steer = [c.update(LANE, 0.1).steering for _ in range(60)]
+    p_only = config.PID_P * (0.1 + config.LANE_OFFSET)
+    assert steer[0] < p_only + 0.01 and steer[-1] > steer[0] + 0.05
+    assert steer[-1] <= p_only + config.STEER_I_MAX + 1e-9
+    flip = c.update(LANE, -0.2).steering
+    assert -0.01 < c._steer_i < 0 and flip < -0.2
+
+
+def test_steer_integral_ignores_small_error_and_can_be_turned_off(monkeypatch):
+    monkeypatch.setattr(config, "OUTER_PUSH_MIN", 0.0)
+    c = make()
+    small = [c.update(LANE, 0.0).steering for _ in range(40)]       # 설 자리와의 차이 0.025 < STEER_I_DEADBAND
+    assert max(small) - min(small) < 1e-9
+    monkeypatch.setattr(config, "STEER_I", 0.0)
+    c = make()
+    off = [c.update(LANE, 0.1).steering for _ in range(40)]
+    assert max(off) - min(off) < 1e-9
+
+
+def test_pair_error_uses_both_edges_even_when_width_rejected():
+    from types import SimpleNamespace as B
+    from drive.controller import pair_error
+    res = B(bands=[B(left=None, right=None), B(left=None, right=300), B(left=22, right=299)])  # 먼 띠: 폭 277 (버려진 띠)
+    assert abs(pair_error(res, config) - ((22 + 299) / 2 - 160) / 160) < 1e-9
+    assert pair_error(B(bands=[B(left=None, right=300), B(left=100, right=110)]), config) is None   # 너무 좁은 틈
+
+
+def test_cross_follows_two_edge_center_otherwise_goes_straight():
+    """회전 규칙 없는 교차로 직진의 기본은 라인트레이싱: 양쪽 경계가 보이는 띠 가운데로 살짝 맞추고(최대 CROSS_FOLLOW_MAX_STEER),
+    그런 띠가 없으면(한쪽만 보임) 곧게 간다 (실차 run_20261130_221802: 한쪽 경계로 정한 가운데가 +0.43 으로 틀렸다)."""
+    for pair, want in ((None, 0.0), (0.1, 0.1 * config.CROSS_FOLLOW_GAIN), (0.9, config.CROSS_FOLLOW_MAX_STEER)):
+        c = make()
+        cmd = c.update(INTERSECTION, 0.43, ["--", "--", "-R"], pair=pair)
+        assert cmd.action == "CROSS" and abs(cmd.steering - min(want, config.CROSS_FOLLOW_MAX_STEER)) < 1e-9, pair
+
+
+def test_lost_while_crossing_keeps_going_when_a_band_sees_both_edges():
+    """실차 run_20261130_221802 8.5초: 교차로 직진 중 먼 띠만 양쪽 경계를 봤는데 폭이 익힌 폭의 1.9배라 버려져(lr)
+    비전이 LOST -> 정지. 양쪽 경계를 보는 띠가 있으면 교차로 직진을 이어 간다. 아무것도 안 보이면 예전처럼 선다."""
+    c = make()
+    run(c, 20, INTERSECTION, None)
+    acts = [c.update(LOST, None, ["--", "--", "lr"], pair=0.0).action for _ in range(10)]
+    assert acts == ["CROSS"] * 10
+    c = make()
+    run(c, 20, INTERSECTION, None)
+    assert c.update(LOST, None, ["--", "--", "--"], pair=None).action == "STOP"
+
+
+def test_crossing_time_limit_does_not_stop_while_following_the_road():
+    """넓은 바깥 도로는 차가 가운데면 가까운 띠에 경계가 안 들어와 직선 내내 교차로로 잡힌다. 양쪽 경계를 보는 띠를 따라가는
+    동안은 교차로 직진 시간(INTERSECTION_MAX_FRAMES_WIDE)이 지나도 서지 않는다 (실차 run_20261130_222621: 12초 뒤 정지).
+    따라갈 띠가 없어지면 예전처럼 선다."""
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    w = [264, 287, 143]
+    n = config.INTERSECTION_MAX_FRAMES_WIDE + 20
+    acts = [c.update(INTERSECTION, -0.05, ["--", "LR", "LR"], widths=w, pair=-0.05).action for _ in range(n)]
+    assert set(acts) == {"CROSS"}
+    assert c.update(INTERSECTION, None, ["--", "--", "--"], widths=w, pair=None).action == "STOP"
 
 
 def test_turn_exit_gives_up_without_lane():
@@ -843,6 +1005,31 @@ def test_t_end_exit_turns_after_reaching_the_border():
     assert acts[-1].steering > 0                                     # 십자 교차로: 정해진 진입 뒤 회전
 
 
+def test_t_end_turns_when_block_covers_front_from_turn_side():
+    """막힌 T자 끝: 앞을 막은 블록이 회전할 쪽에서 차 정면까지만 덮어도(먼 띠 '-R', 오른쪽 경계가 가운데보다 왼쪽) 테두리에
+    닿은 것으로 보고 TEND_EXTRA_FRAMES 뒤 돈다 (실차 run_20261130_225505 109초: GG 가 안 나와 90 프레임을 다 가서 블록 바로
+    앞에서 돎). 반대쪽에서 들어온 초록("L")은 예전처럼 세지 않는다 (같은 주행의 다른 우회전 두 번은 그대로 잘 돌았다)."""
+    c = make()
+    c.on_sign(ev("TURN", "RIGHT"))
+    c.update(INTERSECTION, None, ["--", "--", "--"], ahead=0.85)
+    acts = [c.update(INTERSECTION, None, ["--", "--", "-R"], ahead=0.85, wall="L") for _ in range(config.TURN_ENTRY_FRAMES)]
+    assert all(m.steering == 0.0 for m in acts)                     # 반대쪽 초록: 아직 직진
+    side = [c.update(INTERSECTION, None, ["--", "--", "-R"], ahead=0.85, wall="R")
+            for _ in range(config.TEND_EXTRA_FRAMES + 1)]
+    assert side[-1].steering > 0 and c._turn[1] == "SPIN"
+
+
+def test_far_wall_reads_far_band_front():
+    from types import SimpleNamespace as B
+    from drive.controller import far_wall
+    near = B(left=None, right=None, note="")
+    assert far_wall(B(bands=[near, near, B(left=None, right=154, note="")]), config) == "R"   # 실차 109초 먼 띠
+    assert far_wall(B(bands=[near, near, B(left=None, right=180, note="")]), config) is None  # 아직 정면 앞
+    assert far_wall(B(bands=[near, near, B(left=220, right=None, note="")]), config) == "L"
+    assert far_wall(B(bands=[near, near, B(left=40, right=300, note="")]), config) is None
+    assert far_wall(B(bands=[near, near, B(left=None, right=None, note="start on green")]), config) is None
+
+
 def test_late_turn_sign_right_after_entering_intersection():
     # 정한 방향 없이 교차로에 막 들어섰는데 회전 표지판이 늦게 확정됨 -> 그 방향으로 돈다 (남은 진입만큼 직진 후)
     c = make()
@@ -1026,6 +1213,63 @@ def test_sign_leaving_opposite_side_turns_later():
             started = c.turn_started
     assert started is not None and "반대쪽" in started[1]
     assert c._turn[3] == config.SIGN_GONE_ENTRY + config.SIGN_GONE_OPP_EXTRA
+
+
+def _left_sign_gone_setup():
+    """넓은 길: 왼쪽이 열려 보이다가(커브 출구) 좌회전 표지판이 오른쪽 끝(건너편 테두리)으로 빠진다."""
+    from drive.signs import SignEvent
+    c = Controller(config)
+    c.set_running(True)
+    for _ in range(60):
+        c.update("ONE_SIDE", 0.17, ["-R", "-R", "LR"], status=["OS", "OS", "SS"])
+    c.on_sign(SignEvent("TURN", "LEFT", "left", 0.8, 1, (540, 100, 600, 160)))
+    c.on_sign(SignEvent("TURN_SEEN", "LEFT", "left", 0.8, 1, (530, 100, 630, 200)))
+    return c
+
+
+def test_sign_gone_turn_waits_while_turn_side_green_visible():
+    """표지판 사라짐으로 돌 때가 됐어도 회전할 쪽(왼쪽) 초록이 가까운·중간 띠에 다 보이면 돌지 않고 차선을 따라간다.
+    초록이 두 띠에서 SIGN_GONE_OPEN_FRAMES 연속 사라지면 그때 돌기 시작한다 (실차 run_20261130_222949: 섬으로 돌아 들어감)."""
+    c = _left_sign_gone_setup()
+    green = dict(edges=["L-", "L-", "L-"], status=["SO", "SU", "SU"])
+    acts = []
+    for _ in range(config.SIGN_GONE_FRAMES + 100):
+        acts.append(c.update("ONE_SIDE", 0.2, **green).action)
+    assert "TURN" not in acts and c._turn is None
+    assert c._green_wait is not None and c.pending_turn == "LEFT"
+    started = None
+    for i in range(config.SIGN_GONE_OPEN_FRAMES + 2):
+        c.update("ONE_SIDE", 0.0, ["--", "--", "L-"], status=["OO", "UU", "SU"])
+        if c.turn_started and started is None:
+            started = i
+    assert started == config.SIGN_GONE_OPEN_FRAMES - 1
+    assert "초록이 사라짐" in c.turn_started[1]
+    assert c._turn[3] == config.SIGN_GONE_OPEN_ENTRY and c._turn[1] == "ENTRY"
+
+
+def test_sign_gone_green_wait_gives_up():
+    """초록이 SIGN_GONE_WAIT_MAX 동안 안 사라지면 기다림을 그만두고 회전하지 않는다."""
+    c = _left_sign_gone_setup()
+    acts = [c.update("ONE_SIDE", 0.2, ["L-", "L-", "L-"], status=["SO", "SU", "SU"]).action
+            for _ in range(config.SIGN_GONE_FRAMES + config.SIGN_GONE_WAIT_MAX + 5)]
+    assert "TURN" not in acts and c._green_wait is None and c._turn is None
+
+
+def test_sign_gone_wait_only_when_turn_side_green_on_near_and_mid():
+    """기다리는 것은 회전할 쪽 경계가 가까운·중간 띠에 다 보일 때뿐이다. 한 띠라도 안 보이거나 상태를 모르면 예전처럼 돈다.
+    옆길 건너편 모서리가 방금 다시 보여 ENTRY_SYNC 회전 시점이 아직 안 지났으면(모서리 초록이 보여도) 기다리지 않는다."""
+    c = make()
+    c._status = ["SO", "SU", "SU"]
+    assert c._sign_gone_must_wait("LEFT")
+    assert not c._sign_gone_must_wait("RIGHT")          # 오른쪽은 열림/모름
+    c._edge_back[(0, "L")] = config.ENTRY_SYNC_NEAR      # 가까운 띠에 건너편 모서리가 방금 보임
+    assert not c._sign_gone_must_wait("LEFT")
+    c._edge_back[(0, "L")] = config.ENTRY_SYNC_NEAR + 27   # 실차 222949: 1.8초 전에 본 섬 앞 끝
+    assert c._sign_gone_must_wait("LEFT")
+    c._status = ["OS", "SU", "SU"]
+    assert not c._sign_gone_must_wait("LEFT")
+    c._status = None
+    assert not c._sign_gone_must_wait("LEFT")
 
 
 def test_wide_road_small_sign_does_not_turn_at_false_intersection():

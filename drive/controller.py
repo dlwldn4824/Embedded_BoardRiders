@@ -17,6 +17,7 @@ from typing import Optional
 
 from simple_pid import PID
 
+from drive.motors import mix
 from drive.vision import INTERSECTION, LANE, LOST, OFF_ROAD, ONE_SIDE
 
 PID_STATES = (LANE, ONE_SIDE)
@@ -35,6 +36,33 @@ def near_error(res, cfg):
         e_mid = (res.bands[1].center - half) / half
         e = e_near + getattr(cfg, "CENTER_EXTRAP", 1.0) * (e_near - e_mid)
     return max(-1.0, min(1.0, e))
+
+
+def pair_error(res, cfg):
+    """양쪽 경계를 모두 찾은 가장 가까운 띠의 두 경계 가운데 (-1~1). 폭이 익힌 도로 폭과 안 맞아 비전이 버린 띠(center 없음)도
+    쓴다: 교차로를 건너며 앞의 넓은 길을 보면 폭이 다르지만 두 경계의 가운데는 맞다. 없으면 None. 교차로 직진 라인트레이싱용."""
+    half = cfg.PROC_SIZE[0] / 2.0
+    for b in res.bands:
+        if b.left is not None and b.right is not None and b.right - b.left >= getattr(cfg, "MIN_ROAD_WIDTH_PX", 30):
+            return max(-1.0, min(1.0, ((b.left + b.right) / 2.0 - half) / half))
+    return None
+
+
+def far_wall(res, cfg):
+    """먼 띠에서 차 정면(화면 가운데)이 한쪽에서 들어온 초록에 덮였나. 오른쪽 경계만 있고 그 경계가 가운데보다 왼쪽이면 "R"
+    (초록이 오른쪽에서 가운데를 넘어옴), 왼쪽 경계만 있고 가운데보다 오른쪽이면 "L", 아니면 None.
+    막힌 T자 끝 회전용: 앞을 막은 블록이 화면 한쪽만 덮으면 띠가 도로 위에서 시작해 "GG" 가 끝내 안 나온다."""
+    if not res.bands:
+        return None
+    b = res.bands[-1]
+    if getattr(b, "note", "") == "start on green":
+        return None
+    half = cfg.PROC_SIZE[0] / 2.0
+    if b.right is not None and b.left is None and b.right <= half:
+        return "R"
+    if b.left is not None and b.right is None and b.left >= half:
+        return "L"
+    return None
 
 
 def band_edges(res):
@@ -156,6 +184,7 @@ class Controller:
         self._stuck = 0             # 회전 중 화면이 그대로인 프레임 (차가 안 돎)
         self._kick_inner = None     # 밀기 중 안쪽 바퀴 PWM (역회전)
         self._kick = 0              # 세게 미는 남은 프레임
+        self._steer_i = 0.0         # 오차가 한쪽으로 남아 쌓인 조향 (STEER_I)
         self._last_view = None
         self.notice = None          # main.py 가 로그로 찍고 지우는 알림
         self._since_cross = 0       # 마지막 교차로·회전 뒤 지난 프레임
@@ -186,6 +215,12 @@ class Controller:
         self._opens = None          # 이번 프레임 띠별 진짜 열림 (real_openings)
         self._since_curve = 999     # 커브(_in_curve_now)였던 뒤 지난 프레임
         self._curve_hold = 0        # 커브 중 교차로로 잡혀 직전 조향을 유지한 연속 프레임
+        self._status = None         # 이번 프레임 띠별 경계 상태 (edge_status)
+        self._wall = None           # 이번 프레임 far_wall(): 먼 띠 정면을 덮은 초록이 들어온 쪽 ("L"/"R")
+        self._turn_wide = False     # 지금 회전을 넓은 바깥 도로에서 시작했다 (ENTRY_SYNC_WIDE_LEFT_ADJ)
+        self._green_at = None       # 마지막 초록불 이벤트의 _run_frames
+        # 표지판 사라짐으로 돌 때가 됐는데 회전할 쪽 초록이 아직 보여 기다리는 중: [방향, 기다린 프레임, 초록 없는 연속 프레임]
+        self._green_wait = None
         self._far_open_hist = deque(maxlen=60)   # 최근 프레임마다 먼 띠가 회전할 쪽만 진짜 열렸는지
         self._near_lr_age = 0       # 가까운 띠가 양쪽 경계(LR)를 본 뒤 지난 프레임 (출발 직후는 넓은 길로 보지 않는다)
         self._far_lr_run = 0        # 먼 띠가 연속으로 LR 인 프레임
@@ -317,6 +352,12 @@ class Controller:
                 if self._red_ignore:
                     return      # 방금 초록·꺼짐으로 출발했다: 같은 신호등의 꺼진 빨강 등을 켜진 빨간불로 다시 본 것이다
                 if not self._before_cross():
+                    if self._just_entered_cross():
+                        # 교차로에 막 들어섰을 때 빨간불이 확정됐다: 그 자리에서 선다. 신호등이 교차로 건너편에 있어 표지판 모델이
+                        # 교차로 입구에 와서야 알아본다 (실차 run_20261130_230835: 57.6초 처음 검출, 확정 58.9초 = 직진 1.4초째,
+                        # 그 전에는 신뢰도 0.2 로도 검출 없음). 예전에는 '이미 교차로 안'으로 보고 빨간불에 지나갔다
+                        self._red_on = True
+                        self._stop_for_red("교차로에 막 들어섰을 때 빨간불 확정")
                     return      # 이미 교차로 안: 신호가 바뀌어도 서지 않고 빠져나간다
                 self._red_on = True
                 if self._wait and self._wait[0] == "RED":
@@ -326,6 +367,8 @@ class Controller:
                     self._stop_for_red("횡단보도 앞에서 빨간불 확정")
             else:   # GREEN, 또는 OFF (빨간불이 LIGHT_OFF_RUNS 번 연속 안 보임 = 꺼짐)
                 self._red_on = False
+                if ev.value == "GREEN":
+                    self._green_at = self._run_frames
                 if self._wait and self._wait[0] == "RED":
                     self._wait = None   # 바로 출발
                     self._red_ignore = getattr(cfg, "LIGHT_RESTART_IGNORE_FRAMES", 0)
@@ -347,6 +390,14 @@ class Controller:
         이미 지나온 것이다. 회전을 정하고 직진(ENTRY)하는 중은 아직 앞으로 본다 (옆길 회전은 옆길 전부터 ENTRY 다)."""
         return not self._cross_frames and not self._post_turn and (self._turn is None or self._turn[1] == "ENTRY")
 
+    def _just_entered_cross(self):
+        """회전 없이 교차로 직진을 시작한 지 RED_CROSS_GRACE_FRAMES 안인가 (빨간불을 늦게 알아봐도 설 수 있는 곳).
+        그 전 RED_CROSS_GRACE_FRAMES 안에 초록불을 봤으면 초록불에 들어선 것이라 아니다 (들어선 뒤 바뀐 신호)."""
+        grace = getattr(self.cfg, "RED_CROSS_GRACE_FRAMES", 0)
+        green_at = getattr(self, "_green_at", None)
+        return bool(grace) and 0 < self._cross_frames <= grace and self._turn is None and not self._post_turn \
+            and (green_at is None or self._run_frames - green_at > 2 * grace)
+
     def _stop_for_red(self, why):
         self._wait = ["RED", self.cfg.LIGHT_MAX_WAIT_FRAMES]
         self.notice = f"빨간불: {why} -> 정지 (꺼질 때까지)"
@@ -355,6 +406,7 @@ class Controller:
     def set_running(self, on):
         self.running = on
         self.pid.reset()
+        self._steer_i = 0.0
         if on and self.finished:
             self.finished = False
             self._finish_frames = None
@@ -362,10 +414,12 @@ class Controller:
 
     def reset(self):
         self.pid.reset()
+        self._steer_i = 0.0
         self._cross_frames = 0
         self._turn = None
         self._post_turn = False
         self._deferred_turn = None
+        self._green_wait = None
 
     def sign_paused(self):
         """YOLO 를 쉬어야 하는지. 회전(TURN) 중과 출발 직후는 모터 전류가 가장 커서, YOLO 의 CPU 부하가 겹치면
@@ -381,6 +435,22 @@ class Controller:
         cfg = self.cfg
         t = cfg.BASE_THROTTLE * self.speed_scale * (1.0 - cfg.SLOW_K * abs(steering))
         return clamp(t, self._min_throttle(), cfg.MAX_THROTTLE)
+
+    def _outer_push(self, throttle, steering):
+        """차선 주행 조향이 OUTER_PUSH_FROM 이상이면 바깥 바퀴 세기를 OUTER_PUSH_MIN 쪽으로 올린다 (OUTER_PUSH_FULL 에서 다 올림).
+        안쪽 바퀴는 원래 섞기(motors.mix) 값 그대로 둔다. 실차에서 안쪽 바퀴가 거의 멈춘 채 바깥 0.33 은 차를 거의 못 돌렸고
+        0.37 은 돌렸다 (config STEER_I 설명). 서행 표지판 구간에서는 올리지 않는다.
+        반환: (바깥 바퀴 세기, 안쪽 바퀴 세기. 올리지 않으면 None)"""
+        cfg = self.cfg
+        push = getattr(cfg, "OUTER_PUSH_MIN", 0.0)
+        lo, hi = getattr(cfg, "OUTER_PUSH_FROM", 0.08), getattr(cfg, "OUTER_PUSH_FULL", 0.15)
+        s = abs(steering)
+        if not push or s < lo or throttle <= 0 or throttle >= push or (self._speed_frames and self.speed_scale < 1.0):
+            return throttle, None
+        f = 1.0 if hi <= lo else min(1.0, (s - lo) / (hi - lo))
+        left, right = mix(throttle, steering, getattr(cfg, "TURN_MODE", "pivot"),
+                          getattr(cfg, "INNER_MIN_THROTTLE", 0.0), getattr(cfg, "PIVOT_STEER", 1.0))
+        return throttle + f * (push - throttle), (left if steering < 0 else right)
 
     def _min_throttle(self):
         """서행 표지판 감속 중에는 MIN_THROTTLE(0.28) 보다 낮게 내린다. 0.28 로 묶으면 평소 0.30 과 차이가 없어
@@ -490,6 +560,7 @@ class Controller:
             self.notice = f"같은 표지판의 반대 판독 {self._deferred_turn} 버림 ({direction} 로 돎)"
             self._deferred_turn = None
         self._deferred_same_sign = False
+        self._green_wait = None
         self._done_run = 0
         self._wide_wait = 0
         self._far_open_hist.clear()
@@ -506,6 +577,7 @@ class Controller:
         self._entry_follow = why.startswith("넓은 길") or "넓은 길" in why
         self.pending_turn = None
         w = self._widths[1] if getattr(self, "_widths", None) and len(self._widths) > 1 and self._widths[1] else None
+        self._turn_wide = bool(w and w >= getattr(self.cfg, "WIDE_ROAD_MID_PX", 230))   # 넓은 바깥 도로에서 시작한 회전
         if w:
             why += f" [중간 띠 폭 {w:.0f}px]"   # 넓은 길(WIDE_ROAD_MID_PX)로 봤는지 로그에서 확인
         if getattr(self, "_ahead", None) is not None:
@@ -643,9 +715,13 @@ class Controller:
         direction, phase, n, entry = self._turn
         self._turn[2] += 1
         if phase == "ENTRY":
-            if self._tend and edges and edges[-1] == "GG":
+            side_wall = getattr(cfg, "TEND_SIDE_WALL", False) and \
+                getattr(self, "_wall", None) == ("R" if direction == "RIGHT" else "L")
+            if self._tend and edges and (edges[-1] == "GG" or side_wall):
                 # 막힌 T자 끝에서 빠져나갈 때: 먼 띠가 테두리에 닿은 뒤 TEND_EXTRA_FRAMES 더 가서 돈다 (사람 운전과 같은 시점).
-                # 안으로 들어가는 회전보다 늦게 돈다
+                # 안으로 들어가는 회전보다 늦게 돈다. 앞을 막은 블록이 회전할 쪽에서 차 정면까지만 덮어도(side_wall) 닿은 것으로
+                # 본다 (실차 run_20261130_225505 109초: 블록이 화면 오른쪽 60%만 덮어 GG 가 안 나와 최대 90 프레임을 다 가서
+                # 블록 바로 앞에서 돌았다)
                 self._gg_seen += 1
                 if self._gg_seen >= getattr(cfg, "TEND_EXTRA_FRAMES", 4):
                     entry = n + 1
@@ -655,7 +731,10 @@ class Controller:
                 # 같은 자리에서 돌게 된다. 실차는 규칙마다 진입 길이가 달라 같은 옆길을 일찍도 늦게도 돌았다
                 side = "R" if direction == "RIGHT" else "L"
                 late_max = getattr(cfg, "ENTRY_SYNC_LATE_MAX", 40)
-                for b, k in ((0, getattr(cfg, "ENTRY_SYNC_NEAR", 9)), (1, getattr(cfg, "ENTRY_SYNC_MID", 27))):
+                # 넓은 바깥 도로 좌회전은 건너편 모서리에 맞춘 회전 시점을 ENTRY_SYNC_WIDE_LEFT_ADJ 프레임 당긴다 (config 설명)
+                adj = getattr(cfg, "ENTRY_SYNC_WIDE_LEFT_ADJ", 0) if direction == "LEFT" and getattr(self, "_turn_wide", False) else 0
+                for b, k in ((0, max(0, getattr(cfg, "ENTRY_SYNC_NEAR", 9) + adj)),
+                             (1, max(0, getattr(cfg, "ENTRY_SYNC_MID", 27) + adj))):
                     age = self._edge_back.get((b, side))
                     if age is not None and age <= k + late_max:
                         entry = self._turn[3] = n + 1 + max(0, k - age)
@@ -701,6 +780,13 @@ class Controller:
                 # 반대로 조향하다 멈췄다
                 done = (state in PID_STATES + (INTERSECTION,) and error is not None and edges is not None and len(edges) >= 3
                         and edges[1] == "LR" and edges[2] == "LR" and abs(error) < getattr(cfg, "TURN_DONE_ERROR", 0.35))
+                near_err = getattr(cfg, "TURN_DONE_NEAR_ERROR", 0.0)
+                if not done and near_err and state in PID_STATES + (INTERSECTION,) and error is not None \
+                        and edges is not None and len(edges) >= 3 and edges[0] == "LR" and edges[1] == "LR" \
+                        and abs(error) < near_err:
+                    # 새 길이 좁아 먼 띠가 그 너머 교차로를 보면("--") 위 조건이 안 맞는다. 가까운·중간 띠가 새 길 양쪽 경계를
+                    # 보면 끝낸다 (실차 run_20261129_234517: 1.6초 더 돌아 넘어간 뒤 블록 모서리를 밟음, config 설명)
+                    done = True
                 # 45도 근처에서는 교차로 대각선 너머 블록 두 개 사이가 잠깐 길처럼 보일 수 있다. 연속으로 보여야 끝낸다
                 self._done_run = self._done_run + 1 if done else 0
                 if self._done_run >= getattr(cfg, "TURN_DONE_CONFIRM", 3):
@@ -931,7 +1017,10 @@ class Controller:
             # 넓은 바깥 도로에서 옆길 입구·횡단보도를 직진으로 지날 때는 가까운 띠가 오래 "--" 라 교차로가 길다
             # (실차 run_20261129_203904: 6초 넘어 횡단보도 위에서 정지, 밀어 주니 감)
             limit = getattr(self.cfg, "INTERSECTION_MAX_FRAMES_WIDE", limit)
-        if self._cross_frames > limit:
+        following = bool(getattr(self.cfg, "CROSS_FOLLOW_GAIN", 0.0)) and getattr(self, "_pair", None) is not None
+        if self._cross_frames > limit and (self._deferred_turn in ("LEFT", "RIGHT") or not following):
+            # 양쪽 경계를 보는 띠를 따라가는 동안(라인트레이싱)은 시간이 지나도 서지 않는다. 넓은 바깥 도로는 차가 가운데면
+            # 가까운 띠에 경계가 안 들어와 비전이 직선 내내 교차로로 본다 (실차 run_20261130_222621: 12초 따라가다 정지)
             if self._deferred_turn in ("LEFT", "RIGHT"):
                 # 교차로를 한참 직진했는데도 끝나지 않는다 (T자). 직진 중 받아 둔 회전 방향으로 돈다
                 # (실차 run_060243: 우회전 표지판이 직진 중에 확정돼 보류됐고, 교차로 안에서 정지)
@@ -939,7 +1028,14 @@ class Controller:
                 self._start_turn(d, getattr(self.cfg, "TURN_BLOCKED_ENTRY_FRAMES", 3), "직진이 안 끝나 받아 둔 방향으로", edges)
                 return self._turning(INTERSECTION, edges=edges)
             return Command(action="STOP")
-        return Command(throttle=self._slow(self.cfg.INTERSECTION_THROTTLE), steering=0.0, action="CROSS")
+        steer = 0.0
+        gain = getattr(self.cfg, "CROSS_FOLLOW_GAIN", 0.0)
+        if gain and getattr(self, "_pair", None) is not None:
+            # 회전 규칙이 없는 교차로 직진의 기본은 라인트레이싱: 양쪽 경계가 다 보이는 띠의 가운데로 살짝 맞춘다.
+            # 한쪽 경계만 보일 때는 익힌 폭으로 정한 가운데가 틀리기 쉬워 곧게 간다 (config CROSS_FOLLOW_GAIN 설명)
+            lim = getattr(self.cfg, "CROSS_FOLLOW_MAX_STEER", 0.3)
+            steer = clamp(gain * self._pair, -lim, lim)
+        return Command(throttle=self._slow(self.cfg.INTERSECTION_THROTTLE), steering=steer, action="CROSS")
 
     def _sign_gone(self):
         """넓은 바깥 도로(28cm)에서 경계로 옆길 입구를 끝내 못 볼 때의 마지막 수단: 회전 표지판이 충분히 크게(가깝게) 보였다가
@@ -967,6 +1063,53 @@ class Controller:
             self.notice = f"표지판 사라짐 회전 안 함 ({self.pending_turn}): " + ", ".join(bad) + \
                 f" [상자 x {box[0]:.0f}~{box[2]:.0f}]"
         return False
+
+    def _side_status(self, direction, bands=2):
+        """회전할 쪽 경계의 띠별 상태 글자 ("S" 보임, "O" 진짜 열림, "U" 모름). 상태를 모르면 None."""
+        st = getattr(self, "_status", None)
+        if not st or len(st) < bands:
+            return None
+        i = 1 if direction == "RIGHT" else 0
+        return [s[i] if len(s) == 2 else "U" for s in st[:bands]]
+
+    def _sign_gone_must_wait(self, direction):
+        """표지판 사라짐으로 돌 때가 됐어도 아직 돌면 안 되나. 회전할 쪽 초록 경계가 가까운·중간 띠에 다 보이면 그쪽은
+        막혀 있다. 단 옆길 건너편 모서리가 방금 다시 보여 건너편 모서리 맞추기(ENTRY_SYNC)의 회전 시점이 아직 안 지났으면
+        그대로 둔다 (그때도 모서리 초록이 보인다).
+        실차 run_20261130_222949: 커브 출구에서 왼쪽 경계가 6초 동안 안 보이다 섬 앞 끝이 보이자 그것을 건너편 모서리로 보고,
+        1.8초 뒤 표지판 사라짐으로 회전이 정해지자 직진 없이 바로 돌아 섬으로 들어갔다. 진짜 옆길은 섬 끝 너머였다."""
+        if not getattr(self.cfg, "SIGN_GONE_WAIT_GREEN", False) or direction not in ("LEFT", "RIGHT"):
+            return False
+        side = self._side_status(direction)
+        if side is None or not all(s == "S" for s in side):
+            return False
+        key = "R" if direction == "RIGHT" else "L"
+        for b, k in ((0, getattr(self.cfg, "ENTRY_SYNC_NEAR", 9)), (1, getattr(self.cfg, "ENTRY_SYNC_MID", 27))):
+            age = self._edge_back.get((b, key))
+            if age is not None and age <= k:
+                return False
+        return True
+
+    def _green_wait_step(self, state, error, edges):
+        """표지판 사라짐 회전을 보류한 동안 매 프레임. 회전할 쪽 초록이 가까운·중간 띠 모두에서 SIGN_GONE_OPEN_FRAMES 연속
+        안 보이면(옆길 입구) SIGN_GONE_OPEN_ENTRY 프레임 직진 뒤 돈다. 그동안은 평소처럼 차선을 따라간다 (None 을 돌려준다)."""
+        cfg = self.cfg
+        d, waited, gone = self._green_wait
+        if self.pending_turn != d:
+            self._green_wait = None    # 방향이 바뀌었거나 다른 규칙이 회전을 썼다
+            return None
+        waited += 1
+        side = self._side_status(d)
+        gone = gone + 1 if side is not None and all(s != "S" for s in side) else 0
+        self._green_wait = [d, waited, gone]
+        if gone >= getattr(cfg, "SIGN_GONE_OPEN_FRAMES", 10) and state in PID_STATES + (INTERSECTION,):
+            self._start_turn(d, getattr(cfg, "SIGN_GONE_OPEN_ENTRY", 62),
+                             f"넓은 길 옆길 (표지판 사라진 뒤 {waited}프레임 기다려 그쪽 초록이 사라짐)", edges)
+            return self._turning(state, error, edges)
+        if waited >= getattr(cfg, "SIGN_GONE_WAIT_MAX", 200):
+            self._green_wait = None
+            self.notice = f"표지판 사라짐 회전 안 함 ({d}): {waited}프레임 동안 그쪽 초록이 안 사라짐"
+        return None
 
     def _closed_vs_open(self, direction):
         """direction 쪽은 최근 CLOSED_SIDE_FRAMES 동안 한 번도 안 열렸고 반대쪽은 절반 넘게 열렸나."""
@@ -1051,10 +1194,15 @@ class Controller:
                 self._wait = None
 
     def update(self, state: Optional[str], error: Optional[float], edges=None, near=None, opens=None,
-               ahead=None, widths=None, status=None) -> Command:
+               ahead=None, widths=None, status=None, pair=None, wall=None) -> Command:
         """edges: 비전 띠별 경계 문자열 목록 (가까운 띠 먼저). 주면 T자·옆길 교차로 회전도 한다.
-        widths: 비전이 띠별로 익힌 도로 폭(px, 320 기준). 넓은 바깥 도로(28cm)인지 가리는 데 쓴다."""
+        widths: 비전이 띠별로 익힌 도로 폭(px, 320 기준). 넓은 바깥 도로(28cm)인지 가리는 데 쓴다.
+        pair: pair_error() 값. 회전 규칙 없이 교차로를 직진할 때 라인트레이싱에 쓴다.
+        wall: far_wall() 값. 막힌 T자 끝 회전의 회전 시점에 쓴다."""
         self._widths = widths
+        self._pair = pair
+        self._status = status
+        self._wall = wall
         if edges:
             self._side_open_hist["L"].append(any("L" not in e and e != "GG" for e in edges))
             self._side_open_hist["R"].append(any("R" not in e and e != "GG" for e in edges))
@@ -1095,7 +1243,8 @@ class Controller:
             self._crosswalk_age += 1
         # 커브 판단은 설 자리를 반영한 오차(PID 가 맞추려는 값)로 한다. 곧은 길에서 한쪽에 서 있으면 원래 오차는 남지만 이 값은 0 근처다
         if state == LOST and self._cross_frames and self._turn is None and edges and len(edges) >= 3 \
-                and edges[-1] in ("LR", "L-", "-R") and getattr(self.cfg, "CROSS_KEEP_ON_LOST", True):
+                and (edges[-1] in ("LR", "L-", "-R") or pair is not None) and getattr(self.cfg, "CROSS_KEEP_ON_LOST", True):
+            # (pair: 폭이 안 맞아 비전이 버렸어도 양쪽 경계를 보는 띠가 있다. 실차 run_20261130_221802: 그 띠만 남아 LOST -> 정지)
             # 교차로를 직진하는 중 가까운 · 중간 띠가 둘 다 비고 먼 띠만 건너편 길을 보면 비전은 LOST 로 낸다.
             # 그때 서지 않고 교차로 직진을 이어 간다 (실차 run_20261111_191835 2760 프레임: 초록불인데 신호등 앞
             # 교차로 한가운데서 정지, 약 20초 서 있음). 교차로 직진 최대 시간(INTERSECTION_MAX_FRAMES)은 그대로 적용된다
@@ -1184,12 +1333,20 @@ class Controller:
                                  "넓은 길 옆길 (먼 띠가 옆길 끝을 지남)", edges)
                 cmd = self._turning(state, error, edges)
             if cmd is None and self._turn is None and not self._post_turn and state in PID_STATES \
-                    and self._sign_gone():
+                    and self._green_wait is None and self._sign_gone():
                 opp = getattr(self, "_sign_gone_opp", False)
                 entry = getattr(self.cfg, "SIGN_GONE_ENTRY", 20) + (getattr(self.cfg, "SIGN_GONE_OPP_EXTRA", 0) if opp else 0)
-                self._start_turn(self.pending_turn, entry,
-                                 f"넓은 길 옆길 (표지판 {self._seen_max_h:.0f}px 뒤 {'반대쪽 ' if opp else ''}화면 밖)", edges)
-                cmd = self._turning(state, error, edges)
+                if self._sign_gone_must_wait(self.pending_turn):
+                    # 회전할 쪽 초록이 가까운·중간 띠에 다 보인다: 옆길이 아직 앞이다. 차선을 따라가다 초록이 사라지면 돈다
+                    # (실차 run_20261130_222949: 섬이 세 띠에 다 보이는데 바로 돌아 섬으로 들어감, config SIGN_GONE_WAIT_GREEN)
+                    self._green_wait = [self.pending_turn, 0, 0]
+                    self.notice = f"표지판 사라짐 회전 보류 ({self.pending_turn}): 그쪽 초록이 아직 보임 -> 사라지면 돎"
+                else:
+                    self._start_turn(self.pending_turn, entry,
+                                     f"넓은 길 옆길 (표지판 {self._seen_max_h:.0f}px 뒤 {'반대쪽 ' if opp else ''}화면 밖)", edges)
+                    cmd = self._turning(state, error, edges)
+            if cmd is None and self._turn is None and not self._post_turn and self._green_wait is not None:
+                cmd = self._green_wait_step(state, error, edges)
             if cmd is None and self._turn is None and not self._post_turn and state in PID_STATES \
                     and self._wide_side_wait(edges):
                 cmd = Command(throttle=self._slow(self.cfg.INTERSECTION_THROTTLE), steering=0.0, action="PID")
@@ -1217,14 +1374,16 @@ class Controller:
                             self.notice = f"표지판 아직 멂 ({self._seen_last_h:.0f}px) -> 교차로로 안 보고 차선 따라감"
                     if self._last_action != "PID":
                         self.pid.reset()  # 정지/교차로에서 돌아올 때 이전 적분/미분값을 버린다
+                        self._steer_i = 0.0
                     # 차선 안에서 설 자리. 오차에 더하면 차가 그만큼 오른쪽(+)/왼쪽(-)에 선다
                     offset = self.lane_offset()
                     error = error + offset
                     if near is not None:
                         near = near + offset
                     steering = float(self.pid(-error, dt=self.dt))
-                    if (state == ONE_SIDE and not self._post_turn and edges and len(edges) >= 3
-                            and edges[1] == "--" and edges[2] == "--" and getattr(self.cfg, "HOLD_BEFORE_CROSS", True)):
+                    hold = (state == ONE_SIDE and not self._post_turn and edges and len(edges) >= 3
+                            and edges[1] == "--" and edges[2] == "--" and getattr(self.cfg, "HOLD_BEFORE_CROSS", True))
+                    if hold:
                         # 교차로가 바로 앞(중간·먼 띠 모두 열림)이면 가까운 띠의 한쪽 경계만 남는다. 블록 모서리가
                         # 둥글어서 그 경계가 바깥으로 물러나 보이고, 그걸 따라 조향하면 10~15도 틀어진 채 교차로에
                         # 들어가 직진 중 선을 넘는다. 그동안은 핸들을 곧게 둔다
@@ -1256,8 +1415,21 @@ class Controller:
                         # 내다본 오차만 쓰면 차가 이미 그쪽을 향할 때 치우쳐 있어도 "가운데"로 나온다. 커브에서 안쪽으로
                         # 파고들거나(sim) 바깥 테두리로 밀려(실차) 표지판·교차로를 놓쳤다. 차 위치의 치우침도 더한다
                         steering = clamp(steering + k * near, -1.0, 1.0)
+                    ki = getattr(self.cfg, "STEER_I", 0.0)
+                    if ki and state in PID_STATES and not self._post_turn and not hold:
+                        # 오차가 한쪽으로 남아 있으면 조향을 조금씩 키운다. 작은 조향은 실차를 거의 못 돌려(STEER_I 설명)
+                        # 커브 뒤 바깥에 붙은 채 7초를 갔다. 반대쪽으로 넘어가면(오차 부호가 바뀌면) 0부터 다시 쌓는다
+                        if self._steer_i * error < 0:
+                            self._steer_i = 0.0
+                        if abs(error) >= getattr(self.cfg, "STEER_I_DEADBAND", 0.0):
+                            lim = getattr(self.cfg, "STEER_I_MAX", 0.12)
+                            self._steer_i = clamp(self._steer_i + ki * error * self.dt, -lim, lim)
+                        steering = clamp(steering + self._steer_i, -1.0, 1.0)
+                    else:
+                        self._steer_i = 0.0
                     throttle = self.throttle_for(steering)
-                    if self._center_first(state, near if near is not None else error, edges):
+                    centering = self._center_first(state, near if near is not None else error, edges)
+                    if centering:
                         # 도로 가운데에서 벗어나 있으면 (가장자리로 가면 표지판이 화면 밖으로 빠진다) 앞으로 가는 것보다
                         # 가운데로 돌아오는 것을 먼저 한다: 천천히 가면서 조향을 키운다. 가운데에 오면 원래 속도로
                         # 내다본 오차(error)는 차가 가운데 쪽으로 비스듬히 향하기만 해도 0 이 되어 조향을 멈춘다.
@@ -1269,7 +1441,10 @@ class Controller:
                     if a < 1.0 and self._last_pid is not None:
                         # 조향 저역 통과: 카메라 잡음과 지연으로 조향이 프레임마다 좌우로 튀는 것(지그재그)을 줄인다
                         steering = a * steering + (1.0 - a) * self._last_pid.steering
-                    cmd = Command(throttle=throttle, steering=steering, action="PID")
+                    inner = None
+                    if not centering:
+                        throttle, inner = self._outer_push(throttle, steering)
+                    cmd = Command(throttle=throttle, steering=steering, action="PID", inner=inner)
                 elif state == INTERSECTION and self._post_turn:
                     cmd = Command(throttle=self._slow(self.cfg.INTERSECTION_THROTTLE), steering=0.0, action="PID")
                 elif state == INTERSECTION:
