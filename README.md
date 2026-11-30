@@ -271,7 +271,7 @@ bash deploy/low_power.sh
 화면도 작게 띄웁니다. 카메라 영상 대신 상태 글자만 1초에 2번 갱신하고, `s`·스페이스·`q` 키는 그대로 씁니다.
 
 ```bash
-python3 -m drive.main --mode real --lite-gui --signs weights/sign_v3_26n_320_int8.tflite
+python3 -m drive.main --mode real --lite-gui --signs weights/sign_v5_26n_320_int8.tflite
 ```
 
 CPU 최고 속도를 낮추면 순간 전력이 더 줄어듭니다 (한 번만, 재부팅 후 적용).
@@ -303,7 +303,7 @@ YOLO 와 모터가 동시에 전력을 끌어 배터리 전압이 순간적으�
 | `SIGN_DETECT_INTERVAL_S` | 0.25 | YOLO 를 1초에 최대 4번만 돌립니다. 0.35 까지 올릴 수 있습니다 (그 이상이면 표지판을 놓칩니다) |
 | `SIGN_CPU_CORES` | (0, 1) | YOLO 가 CPU 2코어만 씁니다. `(0,)` 이면 1코어 |
 | `MOTOR_RAMP_PER_S` | 1.5 | 출발할 때 바퀴 세기를 약 0.25초에 걸쳐 올립니다. 1.0 으로 낮추면 더 천천히 |
-| `SIGN_IMGSZ` + 가중치 | 640 | 가장 가볍게: `weights/sign_v3_26n_320_int8.tflite` 와 `SIGN_IMGSZ = 320` |
+| `SIGN_IMGSZ` + 가중치 | 640 | 가장 가볍게: `weights/sign_v5_26n_320_int8.tflite` 와 `SIGN_IMGSZ = 320` |
 
 시작할 때 `표지판 검출기 준비 완료 (… ms)` 가 먼저 출력되고 나서 `s` 로 출발합니다. 터미널에 `[경고] 주행 루프 … Hz` 가 뜨면 루프가 느린 것이고, 교차로 회전 같은 동작이 그 배수만큼 늦어집니다. 그래도 꺼지면 Pi 는 USB-C 보조배터리(5V 3A 이상)로 따로 켜고, 18650 은 모터에만 씁니다 (GND 는 서로 연결).
 

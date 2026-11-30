@@ -67,7 +67,9 @@ def patch_detect_normalized(imgsz):
             self.anchors, self.strides = (a.transpose(0, 1) for a in make_anchors(x["feats"], self.stride, 0.5))
             self.shape = shape
         norm = self.strides / imgsz
-        return self.decode_bboxes(self.dfl(x["boxes"]) * norm, self.anchors.unsqueeze(0) * norm, x.get("angle"))
+        # 세 번째 인자는 넘기지 않는다. 지금 ultralytics 의 Detect.decode_bboxes 는 세 번째가 xywh 라,
+        # None 을 넘기면 상자가 xyxy 로 나가고 tflite 쪽에서 엉뚱한 상자가 된다 (val mAP 0)
+        return self.decode_bboxes(self.dfl(x["boxes"]) * norm, self.anchors.unsqueeze(0) * norm)
 
     Detect._get_decode_boxes = _get_decode_boxes
 
