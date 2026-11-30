@@ -211,7 +211,8 @@ FINISH_DELAY_FRAMES = 6         # 정지선을 보고 이만큼 더 간 뒤 정�
 FINISH_REF_Y2 = 380
 FINISH_FRAMES_PER_PX = 0.9
 # 교차로 회전: ENTRY 직진 -> SPIN 회전 -> EXIT 차선 다시 잡기. sim 으로 먼저 맞추고 실차에서 다시 맞춘다.
-TURN_ENTRY_FRAMES = 40          # 실차 속도(약 5cm/s, 17Hz)를 넣은 sim 에서 맞춘 값. 18 은 빠른 가상 차 기준이라 실차에서 너무 일찍 돌았다
+TURN_ENTRY_FRAMES = 47          # 40 -> 47 (2026-11-30): 실차 루프는 20Hz 인데 sim 은 17Hz 로 맞췄었다. 같은 거리를 가도록 20/17 배. 아래 WIDE_FAR_CLOSE_ENTRY(50->59), SIDE_TURN_ENTRY_FRAMES(53->62), SIGN_GONE_ENTRY(15->18)도 같다
+#         # 실차 속도(약 5cm/s, 17Hz)를 넣은 sim 에서 맞춘 값. 18 은 빠른 가상 차 기준이라 실차에서 너무 일찍 돌았다
 # 교차로가 --/LR/LR (가까운 띠 경계만 화면 밖) 으로 잡혔을 때 진입에 더하는 프레임 (약 3.5초). 옆길이 아직 앞이라
 # 바로 세면 실차 빨강 경로 우회전이 3~5초 일찍 돌았다. 아직 일찍 돌면 올리고, 늦게 돌면 내린다
 # 앞이 막힌 T자에서 돌 방향: 이 프레임(약 10초) 안에 확정된 좌·우회전 표지판이 정한 방향과 다르면 그 표지판을 따른다
@@ -223,6 +224,23 @@ WIDE_LEFT_ENTRY_ADJ = -6       # 18cm 길은 21cm 보다 중앙이 1.5cm 가까�
 # 같이 늦추면 너무 늦게 돌아 도로를 벗어났다 (실차 run_20261116_005205)
 NEAR_CUT_EXTRA_DIRS = ("RIGHT",)
 # 회전 전 직진(ENTRY) 중 차선이 보이면 PID_P x 오차 x 이 배율로 약하게 차선을 따라간다 (최대 ENTRY_STEER_MAX). 0 이면 예전처럼 곧게
+# 회전 시작점 맞추기: 회전할 쪽 경계가 ENTRY_SYNC_GONE_MIN 프레임 넘게 안 보이다(옆길 입구) 다시 보이면(건너편 모서리),
+# 가까운 띠면 ENTRY_SYNC_NEAR, 중간 띠면 ENTRY_SYNC_MID 프레임 뒤에 돈다. 그보다 ENTRY_SYNC_LATE_MAX 넘게 지났으면 쓰지 않는다.
+# 진입이 끝났는데 중간 띠에 건너편 모서리가 아직 안 왔으면 ENTRY_HOLD_MAX 프레임까지 더 간다
+ENTRY_SYNC = True
+ENTRY_SYNC_NEAR = 9
+ENTRY_SYNC_MID = 27
+ENTRY_SYNC_GONE_MIN = 25
+ENTRY_SYNC_LATE_MAX = 40
+ENTRY_HOLD_MAX = 60
+ENTRY_SYNC_UNKNOWN_MAX = 10     # 경계를 판단할 수 없는 프레임이 이만큼 이어지면 열림을 세던 것을 버린다
+ENTRY_FOLLOW_ALL = True         # 건너편 모서리에 맞추는 회전은 모두, 진입 직진 중 차선을 약하게 따라간다
+POST_TURN_AFTER_EXIT = True
+TURN_PREP_OFFSET_WIDE = 0.10
+# 차 위치 보정(CENTER_K x near)의 크기 한도, 프레임당 변화 한도, 가까운·중간 띠 경계 종류가 같을 때만 쓰기
+NEAR_MAX = 1.0
+NEAR_SLEW = 2.0
+NEAR_SAME_EDGES = False
 ENTRY_STEER_GAIN = 0.5
 ENTRY_STEER_MAX = 0.4
 TURN_FRAMES = 25               # 최소 회전 프레임 (실차 약 35도/s, 17Hz 에서 약 50도). 12 는 25도라 대각선을 새 길로 보고 끝낼 수 있었다
@@ -272,7 +290,7 @@ SIDE_CLOSED_FRAMES = 5          # 열리기 전에 양쪽 경계가 이만큼 �
 SIDE_AFTER_CROSS_FRAMES = 60    # 교차로·회전 뒤 이만큼 지났으면 양쪽 경계 기록 없이도 열린 쪽을 옆길로 본다
 SIDE_OPEN_MARGIN = (10, 30, 30) # 띠별: 없는 경계가 있어야 할 자리가 화면 안쪽으로 이만큼(px, 320 기준) 들어와야 진짜 열린 길
 SIDE_OPEN_MAX_AGE = 40          # 표지판을 보기 전에 이미 열려 있던 옆길도 인정하는 기간 (2초). 더 오래 열려 있었으면 무시
-SIDE_TURN_ENTRY_FRAMES = 60     # 옆길 회전을 정한 뒤 직진할 프레임. 실차(IMG_2397 28~33초): 53 에서 안쪽 섬 모서리를 2~3cm 밟음 = 약 7~10 프레임 일찍. sim 에서도 60 이 바퀴가 선을 가장 적게 넘음
+SIDE_TURN_ENTRY_FRAMES = 62     # 옆길 회전을 정한 뒤 직진할 프레임. 실차(IMG_2397 28~33초): 53 에서 안쪽 섬 모서리를 2~3cm 밟음 = 약 7~10 프레임 일찍. sim 에서도 60 이 바퀴가 선을 가장 적게 넘음
 SIDE_SKIP_EXTRA_FRAMES = 0      # 먼 띠로 옆길을 알아봤을 때 띠 하나마다 더 직진할 프레임. sim 에서는 늘리면 성공률이 떨어져(20: 4/6, 35: 0/6) 0. 실차에서 너무 일찍 돌면 10 씩 올려 본다
 SIDE_MIN_ENTRY_FRAMES = 5       # 표지판보다 옆길이 먼저 열려 있었을 때 줄일 수 있는 진입 프레임의 최소값
 SIDE_LATE_MAX_FRAMES = 40       # 표지판 전부터 열린 시간이 이보다 길면 옆길이 아니라 넓게 열린 곳이라 직진을 줄이지 않는다
@@ -280,7 +298,7 @@ SIDE_AMBIG_ENTRY_FRAMES = 120   # 경계로 옆길 위치를 모를 때(가까�
 SIDE_REAL_MIN_FRAMES = 3        # 열림 동안 진짜 열림을 이보다 적게 봤으면 "경계로 모름"으로 본다
 WIDE_SIDE_WAIT_MAX = 120         # 넓은 길(가까운 띠 "--")에서 먼 띠까지 회전할 쪽이 열려 있으면 회전 시작을 미루는 최대 프레임.
                                  # 바깥 28cm -> 가운데 21cm 회전(보라)이 옆길 입구에서 바로 돌아 모서리를 밟던 문제. 0 이면 끈다
-WIDE_FAR_CLOSE_ENTRY = 50       # 넓은 바깥 도로: 먼 띠가 옆길이 열렸다가 다시 LR 이 되면(옆길 끝을 지남) 이만큼 뒤 돈다. 0 이면 끔. 40 -> 50: sim 에서 28->21 우회전이 21cm 길 중앙보다 약 3cm 일찍 끝났다 (50: 약 1cm). 옆길 회전 경계 밟음 55 -> 7 프레임
+WIDE_FAR_CLOSE_ENTRY = 59       # 넓은 바깥 도로: 먼 띠가 옆길이 열렸다가 다시 LR 이 되면(옆길 끝을 지남) 이만큼 뒤 돈다. 0 이면 끔. 40 -> 50: sim 에서 28->21 우회전이 21cm 길 중앙보다 약 3cm 일찍 끝났다 (50: 약 1cm). 옆길 회전 경계 밟음 55 -> 7 프레임
                                 # 표지판을 잘 못 볼 때의 대비 (끄면 sim 표지판 없는 28->21 7가지 위치 14 -> 12 / 14)
 WIDE_FAR_OPEN_MIN = 3           # 그 전 60프레임 안에 먼 띠가 회전할 쪽만 진짜 열린 프레임이 이만큼 있어야 한다
 WIDE_NEAR_LR_AGE = 40           # 가까운 띠가 양쪽 경계를 본 지 이만큼 지났을 때만 (좁은 길은 기존 옆길 규칙)
@@ -327,7 +345,7 @@ RECORD_QUALITY = 70    # JPG 품질
 
 # 넓은 바깥 도로 옆길 마지막 수단: 회전 표지판이 SIGN_GONE_MIN_H px 이상으로 보였다가 SIGN_GONE_FRAMES 동안 안 보이면
 # SIGN_GONE_ENTRY 프레임 직진 뒤 돈다. 가까운 띠가 한참 양쪽 경계를 못 본 넓은 길에서만, 커브 직후는 제외. 0 이면 끈다
-SIGN_GONE_ENTRY = 15             # 1 -> 15 (약 0.75초): 빨강 경로 우회전(표지판 사라짐으로 시작)이 살짝 일찍 돌았다 (실차 run_20261116_004953)
+SIGN_GONE_ENTRY = 18             # 1 -> 15 (약 0.75초): 빨강 경로 우회전(표지판 사라짐으로 시작)이 살짝 일찍 돌았다 (실차 run_20261116_004953)
 SIGN_GONE_MIN_H = 60      # 실차 빨강 우회전: 표지판 45 -> 46 -> 50 -> 63px, 63px 가 옆길 앞 (docs/real-car-2026-11-10.md 9장)
 SIGN_GONE_FRAMES = 60        # 30 이면 sim 28->18 옆길 우회전에서 교차로가 잡히기 5cm 전에 돌아 경계를 밟았다 (72 -> 18 프레임)
 SIGN_GONE_MAX_AGE = 90

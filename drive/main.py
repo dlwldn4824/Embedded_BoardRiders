@@ -33,7 +33,7 @@ import numpy as np
 
 from drive import config
 from drive import vision
-from drive.controller import Command, Controller, near_error, real_openings, band_edges
+from drive.controller import Command, Controller, near_error, real_openings, band_edges, edge_status
 from drive.signs import NullSignDetector, SignInterpreter, SignWorker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -223,22 +223,33 @@ def cfg_dir(cfg):
 
 class CsvLog:
     # fid: --record 로 저장한 이미지 파일 이름({fid:06d}.jpg)과 같은 번호. 이미지와 조향값을 짝짓는 데 쓴다.
+    # 뒤쪽 네 칸은 진단용 (2026-11-30 추가): near = 차 위치 추정, bands = 띠별 "왼쪽경계:오른쪽경계:중앙:익힌폭"(px, 320 기준, 없으면 빈칸),
+    # status = 띠별 경계 상태(S 보임 / O 진짜 열림 / U 모름), ahead = 앞 테두리 초록 비율. 조향이 왜 그렇게 나왔는지 실차 로그만으로 따질 수 있다
     FIELDS = ["fid", "t", "state", "error", "steering", "throttle", "left", "right", "edges_found",
-              "raw_state", "action", "pending", "note"]
+              "raw_state", "action", "pending", "note", "near", "bands", "status", "ahead"]
 
     def __init__(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
-        self.f = open(path, "w", newline="")
+        self.f = open(path, "w", newline="", encoding="utf-8")   # Pi 로케일이 UTF-8 이 아니면 한글 메모가 깨졌다
         self.w = csv.writer(self.f)
         self.w.writerow(self.FIELDS)
         self.n = 0
 
-    def write(self, t, res, cmd, wheels, fid=None, pending="", note=""):
+    def write(self, t, res, cmd, wheels, fid=None, pending="", note="", cfg=None):
         f3 = lambda x: "" if x is None else f"{x:.3f}"  # noqa: E731
+        i0 = lambda x: "" if x is None else f"{x:.0f}"  # noqa: E731
+        diag = ["", "", "", ""]
+        if cfg is not None:
+            try:
+                diag = [f3(near_error(res, cfg)),
+                        "/".join(f"{i0(b.left)}:{i0(b.right)}:{i0(b.center)}:{i0(b.learned)}" for b in res.bands),
+                        "/".join(edge_status(res, cfg)), f3(res.ahead_green)]
+            except Exception:
+                pass   # 진단 칸 때문에 주행 로그가 끊기면 안 된다
         self.w.writerow(["" if fid is None else fid, f"{t:.3f}", res.state or "", f3(res.error), f3(cmd.steering),
                          f3(cmd.throttle), f3(wheels[0]), f3(wheels[1]), res.edges_found,
-                         res.candidate or "", cmd.action, pending or "", note])
+                         res.candidate or "", cmd.action, pending or "", note] + diag)
         self.n += 1
         if self.n % 20 == 0:
             self.f.flush()
@@ -408,7 +419,7 @@ class Runner:
             ctrl.on_sign(ev)
 
         self.cmd = ctrl.update(res.state, res.error, band_edges(res), near_error(res, cfg), real_openings(res, cfg), res.ahead_green,
-                               [b.learned for b in res.bands])
+                               [b.learned for b in res.bands], edge_status(res, cfg))
         if ctrl.turn_started:   # 왜 돌기 시작했는지 남긴다 (교차로 / 옆길, 그때 띠 경계)
             d, why, edges = ctrl.turn_started
             print(f"[turn] frame={frame.fid} {d} ({why}) state={res.state} edges={edges}")
@@ -427,7 +438,7 @@ class Runner:
         pend = ctrl.pending_turn or ""
         if getattr(ctrl, "_deferred_turn", None):
             pend += f" (next {ctrl._deferred_turn})"
-        self.log.write(t, res, self.cmd, self.wheels, frame.fid, pend, "; ".join(notes))
+        self.log.write(t, res, self.cmd, self.wheels, frame.fid, pend, "; ".join(notes), cfg)
         self.states[res.state] += 1
         if self.recorder:
             self.recorder.put(frame.fid, upright)

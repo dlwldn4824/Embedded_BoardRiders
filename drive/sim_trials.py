@@ -45,7 +45,9 @@ def turn_trial(turn, rng, spread, seconds=30.0):   # 실측 속도(약 5cm/s)로
     while s.t < seconds:
         s.step()
         off += not s.is_on_road()
-        lost |= s.res.state in ("LOST", "OFF_ROAD")
+        # 회전(TURN) 중에는 비전 상태로 실패를 세지 않는다: 교차로 안쪽에서 제자리로 돌면 카메라가 건너편 블록을 정면으로 봐
+        # OFF_ROAD 가 잠깐 나오지만 차는 도로 위다 (도로 이탈은 off 로 따로 센다)
+        lost |= s.res.state in ("LOST", "OFF_ROAD") and s.cmd.action != "TURN"
         a = s.cmd.action
         if a in ("TURN", "CROSS"):
             passed, good = True, 0

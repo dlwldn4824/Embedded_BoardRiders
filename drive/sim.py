@@ -30,7 +30,7 @@ import numpy as np
 
 from drive import config
 from drive import vision
-from drive.controller import Controller, near_error, real_openings, band_edges
+from drive.controller import Controller, near_error, real_openings, band_edges, edge_status
 from drive.main import ROOT, CsvLog, MOVING_ACTIONS, Recorder, _text, draw_mask, draw_overlay
 from drive.motors import Car
 
@@ -95,7 +95,8 @@ PWM_START = 0.27       # 멈춘 바퀴가 다시 도는 PWM (정지 마찰)
 V_SLOPE = 120.0        # PWM_KEEP 위에서 PWM 1 당 바퀴 속도 cm/s. 0.3 -> 7cm/s 바퀴, 차는 미끄럼으로 약 4.7cm/s
 DRIVE_EFF = 0.68       # 바퀴 속도 중 실제로 앞으로 가는 비율 (4륜 미끄럼, 실측 직진 속도에 맞춤)
 MOTOR_TAU = 0.15       # 모터 응답 시간상수 s
-REAL_LOOP_HZ = 17.0    # 실차 루프 실측 주기 (교차로 직진 표지판 2920 -> 3078 프레임이 영상 약 9초). 시뮬레이션 시간은 이걸로 흐른다
+REAL_LOOP_HZ = 20.0    # 실차 루프 주기. 실차 로그 16개(2026-11-26, 11-29)의 t 간격이 모두 0.05초였다 (예전 값 17 은 녹화를 켠 느린 루프).
+                       # 17 로 두면 sim 차가 프레임당 18% 더 가서, 프레임 수로 정한 진입이 실차에서 그만큼 일찍 끝났다. 시뮬레이션 시간은 이걸로 흐른다
 LATENCY_FRAMES = 2     # 카메라 촬영 -> 판단까지 프레임 지연 (Pi 카메라 버퍼 + 처리)
 SUBSTEPS = 5
 
@@ -387,7 +388,7 @@ class Sim:
                 self.ctrl.on_sign(ev)
         prev = self.cmd.action if self.cmd else None
         self.cmd = self.ctrl.update(self.res.state, self.res.error, band_edges(self.res), near_error(self.res, self.cfg), real_openings(self.res, self.cfg), self.res.ahead_green,
-                               [b.learned for b in self.res.bands])
+                               [b.learned for b in self.res.bands], edge_status(self.res, self.cfg))
         if self.cmd.action in MOVING_ACTIONS:
             self.wheels = self.car.drive(self.cmd.throttle, self.cmd.steering, getattr(self.cmd, "inner", None))
         else:

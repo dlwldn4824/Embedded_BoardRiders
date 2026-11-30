@@ -1357,3 +1357,84 @@ def test_car_position_estimate_ignored_when_it_contradicts_lane_error():
     for _ in range(80):
         cmd = c.update(ONE_SIDE, 0.30, ["L-", "L-", "LR"], near=-0.70)
     assert cmd.action == "PID" and cmd.steering > 0
+
+
+# ---------------------------------------------------------------- 회전 시작점을 옆길 건너편 모서리에 맞추기 (2026-11-30)
+def _spin_frame(c, frames):
+    """frames: (state, edges, status) 목록을 차례로 넣고, 제자리 회전(|조향| = 1)이 시작된 프레임 번호를 돌려준다."""
+    for i, (state, edges, status) in enumerate(frames):
+        cmd = c.update(state, None, edges, status=status)
+        if cmd.action == "TURN" and abs(cmd.steering) > 0.5:
+            return i
+    return None
+
+
+def test_pivot_synced_to_far_corner_seen_in_mid_band():
+    """회전할 쪽 경계가 중간 띠에서 '진짜 열림'으로 오래 이어지다(옆길 입구) 다시 보이면(건너편 모서리), 진입 길이와 상관없이
+    그 뒤 ENTRY_SYNC_MID 프레임에 돈다."""
+    c = make()
+    c._start_turn("RIGHT", 300, "교차로")
+    mouth = [(INTERSECTION, ["--", "L-", "LR"], ["UU", "SO", "SS"])] * (config.ENTRY_SYNC_GONE_MIN + 5)
+    corner = [(INTERSECTION, ["--", "LR", "LR"], ["UU", "SS", "SS"])] * 80
+    i = _spin_frame(c, mouth + corner)
+    assert i is not None
+    assert abs(i - (len(mouth) + config.ENTRY_SYNC_MID)) <= 2
+
+
+def test_edge_out_of_frame_is_not_a_landmark():
+    """경계가 화면 밖이라 안 보인 것("U")은 옆길 입구로 세지 않는다: 다시 보여도 회전 시점을 바꾸지 않는다
+    (넓은 길에서 차가 한쪽에 있으면 반대쪽 경계는 늘 화면 밖이다)."""
+    c = make()
+    c._start_turn("RIGHT", 100, "교차로")
+    unknown = [(INTERSECTION, ["--", "L-", "LR"], ["UU", "SU", "SS"])] * 40
+    seen = [(INTERSECTION, ["--", "LR", "LR"], ["UU", "SS", "SS"])] * 100
+    i = _spin_frame(c, unknown + seen)
+    assert i is not None and i >= 98
+
+
+def test_entry_waits_while_mid_band_still_in_the_mouth():
+    """진입이 끝났는데 중간 띠가 아직 옆길 입구(회전할 쪽 진짜 열림)면 ENTRY_HOLD_MAX 까지 더 간다 (일찍 돌아 안쪽 모서리를 밟지 않게)."""
+    c = make()
+    c._start_turn("RIGHT", 5, "교차로")
+    mouth = [(INTERSECTION, ["--", "L-", "LR"], ["UU", "SO", "SS"])] * 200
+    i = _spin_frame(c, mouth)
+    assert i is not None and 5 + config.ENTRY_HOLD_MAX - 2 <= i <= 5 + config.ENTRY_HOLD_MAX + 3
+
+
+def test_blocked_t_turn_is_not_synced():
+    """막힌 T자에서 받아 둔 방향으로 도는 회전은 건너편 모서리가 없으니 맞추지 않는다."""
+    c = make()
+    c._start_turn("RIGHT", 3, "막힌 T자")
+    mouth = [(INTERSECTION, ["--", "L-", "LR"], ["UU", "SO", "SS"])] * 50
+    i = _spin_frame(c, mouth)
+    assert i is not None and i <= 5
+
+
+def test_relaxed_turn_exit_counts_as_post_turn():
+    """덜 맞춘 채(EXIT 경로) 끝난 회전도 회전 직후로 다룬다: 차 위치 보정·설 자리를 쓰지 않고 새 회전을 시작하지 않는다
+    (실차 22번 중 17번이 이 경로였고 직후 조향이 반대로 나가거나 바로 다음 회전이 나왔다)."""
+    c = make()
+    c._turn = ["RIGHT", "EXIT", 0, 40]
+    assert c._turning(LANE, 0.3, ["L-", "L-", "LR"]) is None
+    assert c._turn is None and c._post_turn and c._post_dir == "RIGHT"
+    cmd = c.update(ONE_SIDE, 0.3, ["L-", "L-", "LR"], near=-0.7)
+    assert cmd.action == "PID" and cmd.steering > 0      # 내다본 오차만 따라간다 (near -0.7 은 쓰지 않음)
+
+
+def test_edge_status_marks_real_opening_and_out_of_frame():
+    from drive.controller import edge_status
+    from drive.vision import Band
+    from types import SimpleNamespace
+
+    def band(left, right, learned, start=160):
+        b = Band("b", 100, 12, 1.0, start=start, learned=learned)
+        b.left, b.right = left, right
+        if left is not None and right is not None:
+            b.center = (left + right) / 2
+        return b
+    res = SimpleNamespace(bands=[band(40, None, 200),      # 오른쪽 경계가 있어야 할 자리 240: 화면 안 -> 진짜 열림
+                                 band(100, None, 260),     # 360: 화면 밖 -> 모름
+                                 band(None, None, 200),    # 60 / 260: 양쪽 다 화면 안 -> 둘 다 진짜 열림
+                                 band(None, None, 320),    # 0 / 320: 화면 밖 -> 모름
+                                 band(60, 250, 200)])
+    assert edge_status(res, config) == ["SO", "SU", "OO", "UU", "SS"]
