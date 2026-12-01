@@ -124,6 +124,7 @@ class Controller:
         self._widths = None         # 비전이 익힌 띠별 도로 폭 (update 마다 받음)
         self._horn_ignore = 0       # 경적을 울린 뒤 같은 경적 표지판을 무시하는 남은 프레임
         self._red_ignore = 0        # 빨간불 대기를 마치고 출발한 뒤 빨간불을 무시하는 남은 프레임
+        self._red_turn_lock = 0     # 빨간불 정지 뒤 RED_TURN 방향을 정했다: 그 회전을 시작할 때까지 회전 표지판을 무시하는 남은 프레임
         self._deferred_same_sign = False  # 받아 둔 방향이 지금 표지판과 같은 자리에서 본 반대 판독이다
         self._near_term = 0.0       # 직전 프레임에 조향에 더한 차 위치 보정 (한 프레임에 크게 튀지 않게)
         # 띠(0 가까운, 1 중간, 2 먼)·쪽(L/R)별: 경계가 안 보인 연속 프레임, 오래 안 보이다 다시 보인 뒤 지난 프레임(없으면 None)
@@ -225,6 +226,8 @@ class Controller:
                     max(self._steer_hist, default=0.0) < getattr(cfg, "SIGN_GONE_STEER", 0.6)
             return
         if ev.kind == "TURN":
+            if self._red_turn_lock and self._turn is None:
+                return      # 빨간불 규칙으로 방향을 이미 정했다 (RED_TURN): 그 회전을 시작하기 전에는 표지판으로 바꾸지 않는다
             # 교차로를 지나는 중(직진·회전)에는 방향을 바꾸지 않는다. 교차로 건너편 길의 표지판이 보여
             # 직진 중에 우회전으로 바뀌어 선을 가로지른 일이 있었다
             if self._turn is None and ev.value == self._last_turn_dir and \
@@ -320,11 +323,14 @@ class Controller:
                     return      # 이미 교차로 안: 신호가 바뀌어도 서지 않고 빠져나간다
                 self._red_on = True
                 if self._wait and self._wait[0] == "RED":
-                    self._wait[1] = cfg.LIGHT_MAX_WAIT_FRAMES   # 아직 빨간불: 최대 대기를 처음부터 센다
+                    if not getattr(cfg, "RED_TURN", None):
+                        self._wait[1] = cfg.LIGHT_MAX_WAIT_FRAMES   # 아직 빨간불: 최대 대기를 처음부터 센다
                 elif self._crosswalk_age is not None and \
                         self._crosswalk_age <= getattr(cfg, "RED_CROSSWALK_HOLD_FRAMES", 30):
                     self._stop_for_red("횡단보도 앞에서 빨간불 확정")
             else:   # GREEN, 또는 OFF (빨간불이 LIGHT_OFF_RUNS 번 연속 안 보임 = 꺼짐)
+                if getattr(cfg, "RED_TURN", None) and self._wait and self._wait[0] == "RED":
+                    return      # 빨간불을 보고 선 뒤다: 신호가 바뀌어도 정한 대로 잠깐 섰다가 RED_TURN 으로 돈다
                 self._red_on = False
                 if self._wait and self._wait[0] == "RED":
                     self._wait = None   # 바로 출발
@@ -348,8 +354,28 @@ class Controller:
         return not self._cross_frames and not self._post_turn and (self._turn is None or self._turn[1] == "ENTRY")
 
     def _stop_for_red(self, why):
+        turn = getattr(self.cfg, "RED_TURN", None)
+        if turn:
+            # 2026-12-01 규칙: 빨간불이면 잠깐 섰다가 우회전한다 (꺼질 때까지 기다리지 않는다)
+            self._wait = ["RED", getattr(self.cfg, "RED_STOP_FRAMES", 60)]
+            self.notice = f"빨간불: {why} -> 잠깐 정지 후 {'우회전' if turn == 'RIGHT' else '좌회전'}"
+            return
         self._wait = ["RED", self.cfg.LIGHT_MAX_WAIT_FRAMES]
         self.notice = f"빨간불: {why} -> 정지 (꺼질 때까지)"
+
+    def _red_turn_go(self, turn):
+        """빨간불 정지를 마쳤다: 다음 교차로에서 turn 방향으로 돌도록 정하고 출발한다."""
+        hold = getattr(self.cfg, "RED_TURN_IGNORE_FRAMES", 400)
+        self._red_on = False
+        self._red_ignore = hold         # 신호는 아직 빨간불이다: 교차로 입구에서 또 서지 않게 회전을 마칠 때까지 무시
+        self._red_turn_lock = hold
+        if self._turn is not None and self._turn[0] != turn and self._turn[1] == "ENTRY":
+            self._turn = None           # 표지판으로 정한 반대 방향 회전의 진입 직진 중이었다: 버리고 빨간불 규칙을 따른다
+        if self._turn is None:
+            self.pending_turn, self._deferred_turn, self._deferred_same_sign = turn, None, False
+            self._pending_stale = self._pending_age = 0
+            self._sign_h = self._pending_box = None
+        self.notice = f"빨간불 정지 끝 -> {'우회전' if turn == 'RIGHT' else '좌회전'}"
 
     # ------------------------------------------------------------ 주행 시작/정지
     def set_running(self, on):
@@ -501,6 +527,7 @@ class Controller:
         self._last_view = None
         self._turn = [direction, "ENTRY", 0, entry_frames or self.cfg.TURN_ENTRY_FRAMES]
         self._entry_hold = 0
+        self._red_turn_lock = 0
         self._sync_ok = not any(k in why for k in ("막힌", "막혀", "직진이 안 끝나"))
         # 넓은 바깥 도로 옆길 회전(커브 직후에 나오는 곳)만 진입 직진 중 차선을 약하게 따라간다 (ENTRY_STEER_GAIN)
         self._entry_follow = why.startswith("넓은 길") or "넓은 길" in why
@@ -1040,11 +1067,15 @@ class Controller:
             self._horn_ignore -= 1
         if self._red_ignore:
             self._red_ignore -= 1
+        if self._red_turn_lock:
+            self._red_turn_lock -= 1
         if self._wait:
             self._wait[1] -= 1
             if self._wait[1] <= 0:
                 if self._wait[0] == "STOP":
                     self._stop_ignore = getattr(self.cfg, "STOP_IGNORE_FRAMES", 0)
+                elif self._wait[0] == "RED" and getattr(self.cfg, "RED_TURN", None):
+                    self._red_turn_go(self.cfg.RED_TURN)
                 elif self._wait[0] == "RED":
                     self._red_on = False    # 빨간불을 오래 다시 못 봤다: 이 빨간불은 놓고 간다 (교차로 입구에서 또 서지 않게)
                     self._red_ignore = getattr(self.cfg, "LIGHT_RESTART_IGNORE_FRAMES", 0)

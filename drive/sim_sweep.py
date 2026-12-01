@@ -13,7 +13,7 @@ import itertools
 from drive import config
 from drive import sim
 
-KINDS = ["red_light", "left", "green_light", "right", "speed_20", "stop", "red_line"]
+KINDS = ["red_light", "crosswalk", "left", "speed_20", "stop", "red_line"]   # mission 시나리오의 표지판 (drive/sim_signs.py)
 
 
 def run_one(latency, miss, seed, overrides, seconds=240.0, scenario="mission"):

@@ -19,6 +19,16 @@ def make():
     return c
 
 
+def make_wait():
+    """예전 빨간불 방식 (RED_TURN 없음): 꺼질 때까지 기다렸다 간다."""
+    import types
+    cfg = types.SimpleNamespace(**{k: getattr(config, k) for k in dir(config) if k.isupper()})
+    cfg.RED_TURN = None
+    c = Controller(cfg)
+    c.set_running(True)
+    return c
+
+
 def ev(kind, value=None):
     return SignEvent(kind, value, "x", 0.9, 0)
 
@@ -68,7 +78,7 @@ def test_red_light_far_away_does_not_stop():
 
 
 def test_red_light_stops_at_crosswalk_until_green():
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     run(c, 30)
     c.on_sign(ev("CROSSWALK"))          # 횡단보도가 차 바로 앞
@@ -79,7 +89,7 @@ def test_red_light_stops_at_crosswalk_until_green():
 
 def test_red_light_off_resumes_without_green():
     # 초록불을 못 잡아도 빨간불이 꺼지면(OFF) 출발한다
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
     assert run(c, 5) == ["RED"] * 5
@@ -90,7 +100,7 @@ def test_red_light_off_resumes_without_green():
 def test_red_light_waits_while_still_red_then_times_out():
     # 빨간불이 계속 보이면(쿨다운마다 RED) 최대 대기를 넘겨도 기다린다. 더 못 보면 최대 대기 뒤 출발하고,
     # 그 빨간불은 놓는다 (교차로 입구에서 또 서지 않는다)
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
     acts = []
@@ -131,7 +141,7 @@ def test_red_confirmed_just_after_crosswalk_stops():
 
 def test_red_without_crosswalk_stops_at_intersection_entry():
     # 횡단보도를 못 잡았으면 교차로 입구(INTERSECTION)에서 선다. 빨간불이 꺼지면 교차로를 지난다
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     assert run(c, 10) == ["PID"] * 10
     assert run(c, 5, INTERSECTION, None) == ["RED"] * 5
@@ -142,7 +152,7 @@ def test_red_without_crosswalk_stops_at_intersection_entry():
 def test_red_stop_during_turn_entry_keeps_detector_running():
     # 옆길 회전을 정하고 직진(ENTRY)하다 교차로 입구에서 빨간불로 서면, 회전 중이라도 YOLO 를 쉬지 않는다 (신호 바뀜을 봐야 한다).
     # 빨간불이 꺼지면 남은 직진부터 이어 간다
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     c._start_turn("LEFT", 30, "옆길")
     run(c, 5, INTERSECTION, None)
@@ -1092,7 +1102,7 @@ def test_right_overlapping_horn_in_same_frame_is_dropped():
 def test_red_seen_again_right_after_green_start_is_ignored():
     """빨간불에 섰다가 꺼짐으로 출발한 직후 같은 신호등의 꺼진 빨강 등을 빨간불로 다시 봐도 서지 않는다
     (실차 run_20261115_230402: 2초 뒤 다시 서서 21초 대기). 한참 뒤의 빨간불은 다시 받는다."""
-    c = make()
+    c = make_wait()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
     assert run(c, 3)[-1] == "RED"
@@ -1438,3 +1448,57 @@ def test_edge_status_marks_real_opening_and_out_of_frame():
                                  band(None, None, 320),    # 0 / 320: 화면 밖 -> 모름
                                  band(60, 250, 200)])
     assert edge_status(res, config) == ["SO", "SU", "OO", "UU", "SS"]
+
+
+def test_red_light_stops_briefly_then_turns_right():
+    """2026-12-01 규칙: 빨간불이면 횡단보도 앞에서 잠깐(RED_STOP_FRAMES) 섰다가 다음 교차로에서 우회전한다.
+    서 있는 동안 초록불로 바뀌어도 그대로 서 있다가 돈다."""
+    c = make()
+    c.on_sign(ev("LIGHT", "RED"))
+    run(c, 30)
+    c.on_sign(ev("CROSSWALK"))
+    assert run(c, 20) == ["RED"] * 20
+    c.on_sign(ev("LIGHT", "GREEN"))
+    c.on_sign(ev("LIGHT", "RED"))           # 다시 봐도 정지 시간이 늘지 않는다
+    acts = run(c, config.RED_STOP_FRAMES)
+    stopped = sum(a in ("RED", "STOP") for a in acts)       # 대기가 끝나는 프레임은 STOP 으로 나온다
+    assert stopped == config.RED_STOP_FRAMES - 20 and acts[:stopped - 1] == ["RED"] * (stopped - 1)
+    assert acts[-1] == "PID"
+    assert c.pending_turn == "RIGHT"
+    # 신호는 아직 빨간불: 교차로 입구에서 또 서지 않고 우회전을 시작한다
+    c.on_sign(ev("LIGHT", "RED"))
+    acts = run(c, 5, INTERSECTION, None)
+    assert "RED" not in acts and acts[-1] == "TURN" and c._turn[0] == "RIGHT"
+
+
+def test_red_turn_is_not_changed_by_turn_signs():
+    """빨간불 정지 뒤 우회전을 시작하기 전에 본 회전 표지판(교차로 건너편 길 것)으로 방향을 바꾸지 않는다."""
+    c = make()
+    c.on_sign(ev("TURN", "LEFT"))           # 정지 전에 본 표지판도 빨간불 규칙이 덮는다
+    c.on_sign(ev("LIGHT", "RED"))
+    c.on_sign(ev("CROSSWALK"))
+    run(c, config.RED_STOP_FRAMES + 1)
+    assert c.pending_turn == "RIGHT"
+    c.on_sign(ev("TURN", "LEFT"))
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    assert c.pending_turn == "RIGHT" and c._deferred_turn is None
+    run(c, 5, INTERSECTION, None)
+    assert c._turn[0] == "RIGHT" and c._red_turn_lock == 0
+
+
+def test_red_without_crosswalk_stops_at_entry_then_turns_right():
+    c = make()
+    c.on_sign(ev("LIGHT", "RED"))
+    assert run(c, 10) == ["PID"] * 10
+    acts = run(c, config.RED_STOP_FRAMES + 3, INTERSECTION, None)
+    assert acts[:config.RED_STOP_FRAMES - 1] == ["RED"] * (config.RED_STOP_FRAMES - 1)
+    assert sum(a in ("RED", "STOP") for a in acts) == config.RED_STOP_FRAMES
+    assert acts[-1] == "TURN" and c._turn[0] == "RIGHT"
+
+
+def test_green_light_goes_straight_without_stop():
+    c = make()
+    c.on_sign(ev("LIGHT", "GREEN"))
+    c.on_sign(ev("CROSSWALK"))
+    assert run(c, 5) == ["PID"] * 5 and c.pending_turn is None
+    assert c.update(INTERSECTION, None).action == "CROSS"

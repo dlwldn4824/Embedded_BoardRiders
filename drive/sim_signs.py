@@ -172,22 +172,21 @@ def light_north(red_until_s):
 
 
 SCENARIOS = {
-    # --start cross. 빨간불(6초 뒤 초록) + 좌회전 → T자에서 우회전 → 서행 → 정지 표지판 → 정지선 도착
+    # --start cross. 빨간불(잠깐 정지 후 우회전, RED_TURN) → T자에서 좌회전 → 서행 → 정지 표지판 → 정지선 도착
+    # 2026-12-01 규칙 전에는 빨간불(6초 뒤 초록) + 좌회전 표지판으로 서쪽으로 돌았다. 지금은 그 경로를 좌우로 뒤집은 것이다
     "mission": [
         # 진행 방향(for_heading): 0 = 동, 90 = 남, 180 = 서, -90 = 북
-        light_north(6.0),           # 6초까지 빨간불. 횡단보도(CROSSWALK_SOUTH) 앞에서 서서 기다린다
+        light_north(600.0),         # 계속 빨간불. 횡단보도(CROSSWALK_SOUTH) 앞에서 3초 섰다가 교차로에서 우회전한다
         CROSSWALK_SOUTH,
-        # 출발점이 교차로 앞이라 방향 표지판은 교차로 오른쪽 앞 모서리에 둔다
-        VirtualSign("left", 116, 106, for_heading=-90),
-        VirtualSign("right", 42, 86, for_heading=180),
-        VirtualSign("speed_20", 43, 66, for_heading=-90),
+        VirtualSign("left", 158, 86, for_heading=0),
+        VirtualSign("speed_20", 157, 66, for_heading=-90),
         # 커브 바로 뒤에 두면 차가 비스듬할 땐 화면 밖, 정면일 땐 너무 가까워서 못 본다. 위쪽 직선 뒤쪽에 둔다
-        VirtualSign("stop", 120, 43, for_heading=0),
-        VirtualSign("red_line", 148, 24, floor=True, width=28, heading_deg=90),
+        VirtualSign("stop", 80, 43, for_heading=180),
+        VirtualSign("red_line", 52, 24, floor=True, width=28, heading_deg=90),
     ],
     # --start cross. 좌회전 표지판 하나만 (회전 타이밍만 보기)
     "left": [VirtualSign("left", 116, 106, for_heading=-90)],
-    # --start cross. 빨간불(12초 뒤 초록) + 횡단보도: 출발하자마자 빨간불을 봐도 횡단보도 앞까지 가서 서는지 본다
+    # --start cross. 빨간불 + 횡단보도: 출발하자마자 빨간불을 봐도 횡단보도 앞까지 가서 서는지, 3초 뒤 교차로에서 우회전하는지 본다
     "red": [light_north(12.0), CROSSWALK_SOUTH],
     # --start outer. 바깥 아래 도로에서 옆길(가운데 세로 도로)로 좌회전
     "side_left": [VirtualSign("left", 84, 195, for_heading=0)],   # 80 은 출발 직후 화면 끝에 잘린 채로만 보였다
