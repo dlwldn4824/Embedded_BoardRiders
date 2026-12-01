@@ -219,6 +219,8 @@ class Controller:
         self._wall = None           # 이번 프레임 far_wall(): 먼 띠 정면을 덮은 초록이 들어온 쪽 ("L"/"R")
         self._turn_wide = False     # 지금 회전을 넓은 바깥 도로에서 시작했다 (ENTRY_SYNC_WIDE_LEFT_ADJ)
         self._green_at = None       # 마지막 초록불 이벤트의 _run_frames
+        self._red_right = False     # 빨간불 1초 정지 뒤 우회전을 정했고 아직 그 우회전을 마치지 않았다 (RED_RIGHT_TURN)
+        self._red_stop_fixed = False  # 지금 빨간불 정지는 정해진 시간만 선다 (초록불·꺼짐에 일찍 출발하지 않음)
         # 표지판 사라짐으로 돌 때가 됐는데 회전할 쪽 초록이 아직 보여 기다리는 중: [방향, 기다린 프레임, 초록 없는 연속 프레임]
         self._green_wait = None
         self._far_open_hist = deque(maxlen=60)   # 최근 프레임마다 먼 띠가 회전할 쪽만 진짜 열렸는지
@@ -260,6 +262,10 @@ class Controller:
                     max(self._steer_hist, default=0.0) < getattr(cfg, "SIGN_GONE_STEER", 0.6)
             return
         if ev.kind == "TURN":
+            if getattr(self, "_red_right", False):
+                # 빨간불 1초 정지 뒤 우회전을 정했다: 우회전을 마칠 때까지 회전 표지판은 받지 않는다. 정지 자리 옆 직진 표지판을
+                # 다시 보면 다음 교차로용으로 받아 둬서 엉뚱한 곳에서 직진·회전하게 된다
+                return
             # 교차로를 지나는 중(직진·회전)에는 방향을 바꾸지 않는다. 교차로 건너편 길의 표지판이 보여
             # 직진 중에 우회전으로 바뀌어 선을 가로지른 일이 있었다
             if self._turn is None and ev.value == self._last_turn_dir and \
@@ -349,6 +355,8 @@ class Controller:
             # 신호등은 커서 멀리서도 빨간불이 확정된다. 보자마자 서면 횡단보도 한참 앞에서 섰다 (실차).
             # 그래서 빨간불은 기억만 해 두고, 차 바로 앞 횡단보도(CROSSWALK)가 같이 보일 때 선다
             if ev.value == "RED":
+                if getattr(self, "_red_right", False):
+                    return      # 이 빨간불로 이미 1초 정지·우회전을 정했다: 정지를 늘리거나 다시 서지 않는다
                 if self._red_ignore:
                     return      # 방금 초록·꺼짐으로 출발했다: 같은 신호등의 꺼진 빨강 등을 켜진 빨간불로 다시 본 것이다
                 if not self._before_cross():
@@ -369,7 +377,7 @@ class Controller:
                 self._red_on = False
                 if ev.value == "GREEN":
                     self._green_at = self._run_frames
-                if self._wait and self._wait[0] == "RED":
+                if self._wait and self._wait[0] == "RED" and not getattr(self, "_red_stop_fixed", False):
                     self._wait = None   # 바로 출발
                     self._red_ignore = getattr(cfg, "LIGHT_RESTART_IGNORE_FRAMES", 0)
                     self.notice = "초록불 -> 출발" if ev.value == "GREEN" else "빨간불 꺼짐 -> 출발"
@@ -399,8 +407,35 @@ class Controller:
             and (green_at is None or self._run_frames - green_at > 2 * grace)
 
     def _stop_for_red(self, why):
-        self._wait = ["RED", self.cfg.LIGHT_MAX_WAIT_FRAMES]
+        cfg = self.cfg
+        if getattr(cfg, "RED_RIGHT_TURN", False):
+            self._stop_red_then_right(why)
+            return
+        self._wait = ["RED", cfg.LIGHT_MAX_WAIT_FRAMES]
         self.notice = f"빨간불: {why} -> 정지 (꺼질 때까지)"
+
+    def _stop_red_then_right(self, why):
+        """빨간불 미션 규칙 (RED_RIGHT_TURN): RED_RIGHT_STOP_FRAMES 동안 선 뒤 초록불과 상관없이 이 교차로에서 우회전한다
+        (가운데 교차로 좁은 길 -> 좁은 길). 직진·좌회전 예약은 우회전으로 바꾼다. 서 있는 시간은 초록불·꺼짐·빨간불을 다시
+        봐도 늘거나 줄지 않는다. 우회전을 마칠 때까지 회전 표지판(정지 자리 옆 직진 표지판 등)은 받지 않는다."""
+        cfg = self.cfg
+        n = getattr(cfg, "RED_RIGHT_STOP_FRAMES", 20)
+        self._wait = ["RED", n]
+        self._red_stop_fixed = True
+        self._red_right = True
+        if self._turn is not None and self._turn[1] == "ENTRY" and self._turn[0] != "RIGHT":
+            self._turn = None           # 다른 방향으로 진입 중이던 회전은 버린다 (아직 돌기 전)
+        if self._turn is None:
+            self.pending_turn = "RIGHT"
+            self._pending_box, self._pending_stale, self._sign_h = None, 0, None
+            if self._cross_frames:
+                # 교차로에 막 들어선 뒤 섰다: 들어온 만큼 진입 직진을 줄인다 (늦게 확정된 회전 표지판과 같은 방식)
+                self._late_entry = max(getattr(cfg, "SIDE_MIN_ENTRY_FRAMES", 5),
+                                       cfg.TURN_ENTRY_FRAMES - self._cross_frames)
+                self._cross_frames = 0
+        if self._deferred_turn == "STRAIGHT":
+            self._deferred_turn = None
+        self.notice = f"빨간불: {why} -> {n / getattr(cfg, 'LOOP_HZ', 20):.0f}초 정지 후 우회전"
 
     # ------------------------------------------------------------ 주행 시작/정지
     def set_running(self, on):
@@ -420,6 +455,8 @@ class Controller:
         self._post_turn = False
         self._deferred_turn = None
         self._green_wait = None
+        self._red_right = False
+        self._red_stop_fixed = False
 
     def sign_paused(self):
         """YOLO 를 쉬어야 하는지. 회전(TURN) 중과 출발 직후는 모터 전류가 가장 커서, YOLO 의 CPU 부하가 겹치면
@@ -973,7 +1010,11 @@ class Controller:
             # 직전 PID 조향을 유지하며 커브를 마저 돈다
             return Command(throttle=self._last_pid.throttle, steering=self._last_pid.steering, action="PID")
         if self.pending_turn in ("LEFT", "RIGHT"):
-            self._flip_closed_side_turn()
+            # 빨간불 1초 정지 뒤 우회전(RED_RIGHT_TURN)은 표지판 오인 뒤집기·넓은 길 기다림·가까운 띠 잘림 늦추기·T자 표지판
+            # 고르기를 쓰지 않고 그대로 우회전한다 (가운데 교차로 좁은 길 -> 좁은 길)
+            red = getattr(self, "_red_right", False) and self.pending_turn == "RIGHT"
+            if not red:
+                self._flip_closed_side_turn()
             thr = getattr(self.cfg, "TEND_AHEAD_GREEN", 0.75)
             w = self._widths[1] if self._widths and len(self._widths) > 1 else None
             if w and w >= getattr(self.cfg, "WIDE_ROAD_MID_PX", 230):
@@ -987,15 +1028,17 @@ class Controller:
             # 넓은 바깥 도로(28cm)에서 좁은 옆길(21cm)로 돌 때: 가까운 띠는 반대쪽 경계가 화면 밖이라("--", 우회전이면 "-R")
             # 옆길 입구가 보이자마자 교차로로 잡힌다. 그때 먼 띠까지 회전할 쪽이 열려 있으면 옆길 끝(건너편 블록)이
             # 아직 멀다 -> 먼 띠에 회전할 쪽 경계가 다시 보일 때까지 회전 시작을 미룬다 (sim: 이 경우 20cm 일찍 돌아 모서리를 밟았다)
-            if not tend and self._wide_side_wait(edges, in_cross=True):
+            if not tend and not red and self._wide_side_wait(edges, in_cross=True):
                 return Command(throttle=self._slow(self.cfg.INTERSECTION_THROTTLE), steering=0.0, action="CROSS")
             self._wide_wait = 0
             late, self._late_entry = self._late_entry, None
-            if tend:
+            if tend and not red:
                 self._prefer_last_sign()
             entry = getattr(self.cfg, "TURN_ENTRY_TEND_MAX", 90) if tend else late
             why = "막힌 T자 끝" if tend else ("교차로 (표지판 늦게 확정)" if late else "교차로")
-            if not tend and not late and self._near_cut and \
+            if red:
+                why = "빨간불 정지 뒤 우회전" + (" (막힌 T자 끝)" if tend else " (교차로 안에서 섬)" if late else "")
+            elif not tend and not late and self._near_cut and \
                     self.pending_turn in getattr(self.cfg, "NEAR_CUT_EXTRA_DIRS", ("LEFT", "RIGHT")):
                 # 이 교차로는 가까운 띠 경계만 화면 밖으로 잘리고 중간·먼 띠는 양쪽 경계가 보일 때(--/LR/LR) 잡혔다: 옆길이 아직
                 # 앞이다 (띠 21/26/34cm 앞, 옆길 폭 18~21cm). 실차 run_20261115_232905 등: 그대로 진입을 세면 3~5초 일찍 돌아
@@ -1198,6 +1241,7 @@ class Controller:
                 elif self._wait[0] == "RED":
                     self._red_on = False    # 빨간불을 오래 다시 못 봤다: 이 빨간불은 놓고 간다 (교차로 입구에서 또 서지 않게)
                     self._red_ignore = getattr(self.cfg, "LIGHT_RESTART_IGNORE_FRAMES", 0)
+                    self._red_stop_fixed = False
                 self._wait = None
 
     def update(self, state: Optional[str], error: Optional[float], edges=None, near=None, opens=None,
@@ -1210,6 +1254,8 @@ class Controller:
         self._pair = pair
         self._status = status
         self._wall = wall
+        if self._red_right and self._turn is None and self.pending_turn != "RIGHT" and not self._wait:
+            self._red_right = False     # 빨간불 뒤 우회전을 마쳤다: 회전 표지판을 다시 받는다
         if edges:
             self._side_open_hist["L"].append(any("L" not in e and e != "GG" for e in edges))
             self._side_open_hist["R"].append(any("R" not in e and e != "GG" for e in edges))

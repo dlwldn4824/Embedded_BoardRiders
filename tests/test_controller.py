@@ -67,7 +67,73 @@ def test_red_light_far_away_does_not_stop():
     assert c._red_on
 
 
-def test_red_light_stops_at_crosswalk_until_green():
+def test_red_light_stops_one_second_then_turns_right_at_crosswalk():
+    """빨간불 미션 규칙 (RED_RIGHT_TURN): 횡단보도 앞에서 빨간불이면 RED_RIGHT_STOP_FRAMES(1초) 선 뒤, 초록불과 상관없이
+    그 교차로에서 우회전한다. 직진 예약은 우회전으로 바뀌고, 서 있는 동안 본 초록불·빨간불·직진 표지판으로 정지 시간이나
+    방향이 바뀌지 않는다. 우회전을 마치면 표지판을 다시 받는다."""
+    n = config.RED_RIGHT_STOP_FRAMES
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    c.on_sign(ev("LIGHT", "RED"))
+    run(c, 10)
+    c.on_sign(ev("CROSSWALK"))
+    acts = run(c, 5)
+    c.on_sign(ev("LIGHT", "GREEN"))       # 초록불이 와도 1초는 선다
+    c.on_sign(ev("TURN", "STRAIGHT"))     # 정지 자리 옆 직진 표지판을 다시 봄
+    c.on_sign(ev("LIGHT", "RED"))         # 빨간불을 다시 봐도 정지가 늘지 않는다
+    acts += run(c, n + 5)
+    assert acts[:n - 1] == ["RED"] * (n - 1) and acts[n - 1] == "STOP"     # 1초(n 프레임) 정지
+    assert set(acts[n:]) == {"PID"}
+    assert c.pending_turn == "RIGHT" and c._deferred_turn is None
+    run(c, 1, INTERSECTION, None)
+    assert c._turn[0] == "RIGHT" and c._turn[3] == config.TURN_ENTRY_FRAMES and "빨간불" in c.turn_started[1]
+    for _ in range(config.TURN_ENTRY_FRAMES + config.TURN_FRAMES + 2):
+        c.update(INTERSECTION, 0.0, ["--", "LR", "LR"])
+    assert c._turn is None
+    c.update(LANE, 0.0)
+    assert not c._red_right                # 우회전을 마쳤다: 표지판을 다시 받는다
+    c.on_sign(ev("TURN", "LEFT"))
+    assert c.pending_turn == "LEFT"
+
+
+def test_red_light_at_intersection_entry_stops_then_turns_right():
+    """횡단보도를 못 보고 교차로 입구에서 빨간불로 서도 1초 뒤 바로 우회전을 시작한다 (진입 직진은 보통 교차로 회전과 같다)."""
+    n = config.RED_RIGHT_STOP_FRAMES
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    c.on_sign(ev("LIGHT", "RED"))
+    run(c, 10)
+    acts = run(c, n + 2, INTERSECTION, None)
+    assert acts[:n - 1] == ["RED"] * (n - 1) and acts[n:] == ["TURN"] * 2
+    assert c._turn[0] == "RIGHT" and c._turn[3] == config.TURN_ENTRY_FRAMES
+
+
+def test_red_light_just_inside_intersection_stops_then_turns_right():
+    """교차로에 막 들어선 뒤(RED_CROSS_GRACE_FRAMES 안) 빨간불이 확정되면 그 자리에서 1초 선 뒤 우회전한다.
+    이미 들어온 만큼 진입 직진을 줄인다."""
+    n = config.RED_RIGHT_STOP_FRAMES
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    assert set(run(c, 29, INTERSECTION, None)) == {"CROSS"}
+    c.on_sign(ev("LIGHT", "RED"))
+    acts = run(c, n + 2, INTERSECTION, None)
+    assert acts[:n - 1] == ["RED"] * (n - 1) and acts[n:] == ["TURN"] * 2
+    assert c._turn[0] == "RIGHT"
+    assert c._turn[3] == max(config.SIDE_MIN_ENTRY_FRAMES, config.TURN_ENTRY_FRAMES - 29)
+
+
+def test_red_light_far_inside_intersection_still_passes_through():
+    """교차로를 한참 지나는 중(RED_CROSS_GRACE_FRAMES 넘음)에 본 빨간불에는 서지도 돌지도 않는다 (예전과 같음)."""
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    run(c, config.RED_CROSS_GRACE_FRAMES + 5, INTERSECTION, None)
+    c.on_sign(ev("LIGHT", "RED"))
+    acts = run(c, 10, INTERSECTION, None)
+    assert set(acts) == {"CROSS"} and c.pending_turn == "STRAIGHT" and not c._red_right
+
+
+def test_red_light_stops_at_crosswalk_until_green(monkeypatch):
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     run(c, 30)
@@ -77,8 +143,9 @@ def test_red_light_stops_at_crosswalk_until_green():
     assert run(c, 1) == ["PID"]
 
 
-def test_red_light_off_resumes_without_green():
+def test_red_light_off_resumes_without_green(monkeypatch):
     # 초록불을 못 잡아도 빨간불이 꺼지면(OFF) 출발한다
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
@@ -87,9 +154,10 @@ def test_red_light_off_resumes_without_green():
     assert run(c, 1) == ["PID"]
 
 
-def test_red_light_waits_while_still_red_then_times_out():
+def test_red_light_waits_while_still_red_then_times_out(monkeypatch):
     # 빨간불이 계속 보이면(쿨다운마다 RED) 최대 대기를 넘겨도 기다린다. 더 못 보면 최대 대기 뒤 출발하고,
     # 그 빨간불은 놓는다 (교차로 입구에서 또 서지 않는다)
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
@@ -129,8 +197,9 @@ def test_red_confirmed_just_after_crosswalk_stops():
     assert run(c2, 1) == ["PID"]
 
 
-def test_red_without_crosswalk_stops_at_intersection_entry():
+def test_red_without_crosswalk_stops_at_intersection_entry(monkeypatch):
     # 횡단보도를 못 잡았으면 교차로 입구(INTERSECTION)에서 선다. 빨간불이 꺼지면 교차로를 지난다
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     assert run(c, 10) == ["PID"] * 10
@@ -139,9 +208,10 @@ def test_red_without_crosswalk_stops_at_intersection_entry():
     assert run(c, 1, INTERSECTION, None) == ["CROSS"]
 
 
-def test_red_confirmed_just_after_entering_intersection_stops_there():
+def test_red_confirmed_just_after_entering_intersection_stops_there(monkeypatch):
     """신호등이 교차로 건너편에 있어 교차로에 들어선 뒤에야 빨간불이 확정되면(직진 RED_CROSS_GRACE_FRAMES 안) 그 자리에서 선다
     (실차 run_20261130_230835: 직진 1.4초째 확정, 빨간불에 지나감). 그보다 늦거나, 직전에 초록불을 봤으면 그대로 지나간다."""
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     run(c, 29, INTERSECTION, None)                  # 직진 1.4초째
     c.on_sign(ev("LIGHT", "RED"))
@@ -206,9 +276,10 @@ def test_turn_sign_counts_from_35px():
         assert any(e.kind == "TURN" and e.value == "RIGHT" for e in evs) == fires, h
 
 
-def test_red_stop_during_turn_entry_keeps_detector_running():
+def test_red_stop_during_turn_entry_keeps_detector_running(monkeypatch):
     # 옆길 회전을 정하고 직진(ENTRY)하다 교차로 입구에서 빨간불로 서면, 회전 중이라도 YOLO 를 쉬지 않는다 (신호 바뀜을 봐야 한다).
     # 빨간불이 꺼지면 남은 직진부터 이어 간다
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     c._start_turn("LEFT", 30, "옆길")
@@ -1363,9 +1434,10 @@ def test_right_overlapping_horn_in_same_frame_is_dropped():
     assert [e for e in evs if e.kind == "TURN"] == []
 
 
-def test_red_seen_again_right_after_green_start_is_ignored():
+def test_red_seen_again_right_after_green_start_is_ignored(monkeypatch):
     """빨간불에 섰다가 꺼짐으로 출발한 직후 같은 신호등의 꺼진 빨강 등을 빨간불로 다시 봐도 서지 않는다
     (실차 run_20261115_230402: 2초 뒤 다시 서서 21초 대기). 한참 뒤의 빨간불은 다시 받는다."""
+    monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
     c.on_sign(ev("LIGHT", "RED"))
     c.on_sign(ev("CROSSWALK"))
