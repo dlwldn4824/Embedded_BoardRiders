@@ -733,12 +733,19 @@ class Controller:
                 late_max = getattr(cfg, "ENTRY_SYNC_LATE_MAX", 40)
                 # 넓은 바깥 도로 좌회전은 건너편 모서리에 맞춘 회전 시점을 ENTRY_SYNC_WIDE_LEFT_ADJ 프레임 당긴다 (config 설명)
                 adj = getattr(cfg, "ENTRY_SYNC_WIDE_LEFT_ADJ", 0) if direction == "LEFT" and getattr(self, "_turn_wide", False) else 0
-                for b, k in ((0, max(0, getattr(cfg, "ENTRY_SYNC_NEAR", 9) + adj)),
-                             (1, max(0, getattr(cfg, "ENTRY_SYNC_MID", 27) + adj))):
+                bands = [(0, getattr(cfg, "ENTRY_SYNC_NEAR", 9)), (1, getattr(cfg, "ENTRY_SYNC_MID", 27))]
+                if getattr(cfg, "ENTRY_SYNC_FAR", None) is not None:
+                    # 건너편 모서리가 먼 띠에 다시 보인 뒤 ENTRY_SYNC_FAR 프레임에도 돈다 (셋 중 가장 이른 때). 막힌 T자 회전이
+                    # 벽이 먼 띠에 닿을 때 돌아 깨끗한 것과 같은 기준이다 (config 설명)
+                    bands.append((2, cfg.ENTRY_SYNC_FAR))
+                cands = []
+                for b, k in bands:
+                    k = max(0, k + adj)
                     age = self._edge_back.get((b, side))
                     if age is not None and age <= k + late_max:
-                        entry = self._turn[3] = n + 1 + max(0, k - age)
-                        break
+                        cands.append(n + 1 + max(0, k - age))
+                if cands:
+                    entry = self._turn[3] = min(cands)
                 else:
                     # 아직 건너편 모서리가 중간 띠에 안 왔는데(회전할 쪽이 중간 띠에서 계속 열려 있음) 진입이 끝나려 하면 더 간다
                     if n + 1 >= entry and self._edge_gone[(1, side)] > 0 \

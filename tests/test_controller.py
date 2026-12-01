@@ -176,6 +176,36 @@ def test_wide_road_left_turn_pivots_earlier_after_far_corner():
     assert entry_after_mid_corner("LEFT", 189) == 1 + k
 
 
+def test_turn_pivots_soon_after_far_corner_on_far_band(monkeypatch):
+    """옆길·교차로 회전은 건너편 모서리가 먼 띠에 다시 보인 뒤 ENTRY_SYNC_FAR 프레임에도 돈다 (가까운·중간·먼 띠 중 가장 이른 때)
+    (실차 run_20261201_024439: 중간 띠 기준으로 3초 늦게 돌아 건너편 블록에 막힘). 끄면 예전처럼 중간 띠 기준."""
+    def entry(far_age=None, mid_age=None):
+        c = make()
+        c._widths = [200, 189, 180]                 # 좁은 길
+        c._start_turn("RIGHT", 100, "교차로", ["--", "--", "LR"])
+        if far_age is not None:
+            c._edge_back[(2, "R")] = far_age
+        if mid_age is not None:
+            c._edge_back[(1, "R")] = mid_age
+        c._turning(INTERSECTION, 0.0, ["--", "-R", "LR"])
+        return c._turn[3]
+    assert entry(far_age=0) == 1 + config.ENTRY_SYNC_FAR
+    assert entry(far_age=30, mid_age=0) == 1                      # 먼 띠 기준 시점이 이미 지났다: 바로 돈다
+    assert entry(mid_age=0) == 1 + config.ENTRY_SYNC_MID
+    monkeypatch.setattr(config, "ENTRY_SYNC_FAR", None)
+    assert entry(far_age=0) == 100                                # 끄면 먼 띠는 안 본다 (정한 진입 그대로)
+
+
+def test_turn_sign_counts_from_35px():
+    """교차로 건너편 좌·우회전 표지판은 35px 부터 센다 (실차 run_20261201_024757: 38~43px 을 오가 40px 기준으로는 늦게 확정)."""
+    from drive.signs import SignInterpreter
+    for h, fires in ((37, True), (33, False)):
+        it = SignInterpreter(config)
+        d = lambda f: {"cls": "right", "conf": 0.9, "box_w": h, "box_h": h, "box_cx": 300, "box_y2": 120, "frame_id": f}  # noqa: E731
+        evs = it([d(10)]) + it([d(20)])
+        assert any(e.kind == "TURN" and e.value == "RIGHT" for e in evs) == fires, h
+
+
 def test_red_stop_during_turn_entry_keeps_detector_running():
     # 옆길 회전을 정하고 직진(ENTRY)하다 교차로 입구에서 빨간불로 서면, 회전 중이라도 YOLO 를 쉬지 않는다 (신호 바뀜을 봐야 한다).
     # 빨간불이 꺼지면 남은 직진부터 이어 간다
