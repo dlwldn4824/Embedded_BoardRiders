@@ -408,6 +408,29 @@ class Controller:
         t = cfg.BASE_THROTTLE * self.speed_scale * (1.0 - cfg.SLOW_K * abs(steering))
         return clamp(t, self._min_throttle(), cfg.MAX_THROTTLE)
 
+    def _cruise(self, throttle, state, steering, edges):
+        """곧은 차선 구간에서 바퀴 세기를 CRUISE_THROTTLE 까지 올린다 (조건은 config.CRUISE_THROTTLE 설명).
+        조건이 CRUISE_AFTER_FRAMES 연속으로 맞은 뒤부터 조금씩 올리고, 한 번이라도 깨지면 원래 세기로 돌아간다.
+        (seongho-drive 6626771 의 순항과 같은 코드)"""
+        cfg = self.cfg
+        top = getattr(cfg, "CRUISE_THROTTLE", 0.0)
+        ok = (top > throttle and state == LANE and bool(edges) and all(e == "LR" for e in edges)
+              and abs(steering) <= getattr(cfg, "CRUISE_MAX_STEER", 0.08)
+              and self.pending_turn is None and self._turn is None and not self._post_turn
+              and not self._red_on and self.speed_scale == 1.0 and self._finish_frames is None
+              and self._seen_age > getattr(cfg, "CRUISE_SIGN_HOLD_FRAMES", 40))
+        if getattr(self, "_cruise_tick", None) != self._ticks - 1:
+            self._cruise_ok, self._cruise_add = 0, 0.0   # 직전 프레임이 차선 주행이 아니었다 (정지·교차로·회전 뒤)
+        self._cruise_tick = self._ticks
+        if not ok:
+            self._cruise_ok, self._cruise_add = 0, 0.0
+            return throttle
+        self._cruise_ok += 1
+        if self._cruise_ok <= getattr(cfg, "CRUISE_AFTER_FRAMES", 20):
+            return throttle
+        self._cruise_add = min(top - throttle, self._cruise_add + getattr(cfg, "CRUISE_RAMP", 0.003))
+        return throttle + self._cruise_add
+
     def _min_throttle(self):
         """서행 표지판 감속 중에는 MIN_THROTTLE(0.28) 보다 낮게 내린다. 0.28 로 묶으면 평소 0.30 과 차이가 없어
         육안으로 감속이 안 보였다 (실차 2026-11-11). 이미 굴러가는 바퀴는 0.24 근처까지 돌고(sim PWM_KEEP),
@@ -1085,6 +1108,7 @@ class Controller:
                ahead=None, widths=None, status=None) -> Command:
         """edges: 비전 띠별 경계 문자열 목록 (가까운 띠 먼저). 주면 T자·옆길 교차로 회전도 한다.
         widths: 비전이 띠별로 익힌 도로 폭(px, 320 기준). 넓은 바깥 도로(28cm)인지 가리는 데 쓴다."""
+        self._ticks = getattr(self, "_ticks", 0) + 1
         self._widths = widths
         if edges:
             self._side_open_hist["L"].append(any("L" not in e and e != "GG" for e in edges))
@@ -1288,7 +1312,10 @@ class Controller:
                         # 파고들거나(sim) 바깥 테두리로 밀려(실차) 표지판·교차로를 놓쳤다. 차 위치의 치우침도 더한다
                         steering = clamp(steering + k * near, -1.0, 1.0)
                     throttle = self.throttle_for(steering)
-                    if self._center_first(state, near if near is not None else error, edges):
+                    centering = self._center_first(state, near if near is not None else error, edges)
+                    if not centering:
+                        throttle = self._cruise(throttle, state, steering, edges)
+                    if centering:
                         # 도로 가운데에서 벗어나 있으면 (가장자리로 가면 표지판이 화면 밖으로 빠진다) 앞으로 가는 것보다
                         # 가운데로 돌아오는 것을 먼저 한다: 천천히 가면서 조향을 키운다. 가운데에 오면 원래 속도로
                         # 내다본 오차(error)는 차가 가운데 쪽으로 비스듬히 향하기만 해도 0 이 되어 조향을 멈춘다.

@@ -1502,3 +1502,75 @@ def test_green_light_goes_straight_without_stop():
     c.on_sign(ev("CROSSWALK"))
     assert run(c, 5) == ["PID"] * 5 and c.pending_turn is None
     assert c.update(INTERSECTION, None).action == "CROSS"
+
+
+# ---- 곧은 길 순항 (팀원 커밋 6626771 의 테스트와 같다. CRUISE_THROTTLE 값만 다르다)
+STRAIGHT = ["LR", "LR", "LR"]
+
+
+def _cruise_run(c, n, error=0.0, edges=STRAIGHT):
+    return [c.update(LANE, error, edges) for _ in range(n)]
+
+
+def test_cruise_raises_speed_on_a_straight_after_a_second():
+    c = make()
+    cmds = _cruise_run(c, config.CRUISE_AFTER_FRAMES)
+    base = cmds[-1].throttle
+    assert all(abs(x.throttle - base) < 1e-9 for x in cmds)          # 출발 뒤 1초는 그대로
+    cmds = _cruise_run(c, 40)
+    ts = [x.throttle for x in cmds]
+    assert all(b - a <= config.CRUISE_RAMP + 1e-9 for a, b in zip([base] + ts, ts))   # 조금씩 올린다
+    assert abs(ts[-1] - config.CRUISE_THROTTLE) < 1e-9
+    assert all(x.action == "PID" for x in cmds)
+
+
+def test_cruise_is_1_7x_wheel_speed():
+    """바퀴 속도는 (세기 - 0.24) 에 비례: 순항은 평소(BASE_THROTTLE)의 1.7배 (사용자 요청)."""
+    assert abs((config.CRUISE_THROTTLE - 0.24) / (config.BASE_THROTTLE - 0.24) - 1.7) < 0.01
+
+
+def test_cruise_drops_at_once_when_the_road_is_not_straight():
+    for breaker in ("edges", "steer", "pending", "seen", "red", "slow"):
+        c = make()
+        _cruise_run(c, 80)
+        assert abs(c.update(LANE, 0.0, STRAIGHT).throttle - config.CRUISE_THROTTLE) < 1e-9
+        if breaker == "edges":
+            t = c.update(LANE, 0.0, ["LR", "LR", "L-"]).throttle
+        elif breaker == "steer":
+            x = c.update(LANE, 0.6, STRAIGHT)
+            assert abs(x.steering) > config.CRUISE_MAX_STEER
+            c2 = make()
+            t, base = x.throttle, c2.update(LANE, 0.6, STRAIGHT).throttle
+            assert abs(t - base) < 1e-9
+            continue
+        elif breaker == "pending":
+            c.pending_turn = "LEFT"
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        elif breaker == "seen":
+            c.on_sign(ev("TURN_SEEN", "LEFT"))
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        elif breaker == "red":
+            c._red_on = True
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        else:
+            c.on_sign(ev("SPEED", 0.2))
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        # 예약된 회전이 있으면 설 자리가 바뀌어 바깥 바퀴 밀기(0.37)가 켜질 수 있다: 세기 대신 순항 올림이 꺼졌는지를 본다
+        assert c._cruise_add == 0.0 and (breaker == "pending" or t < config.BASE_THROTTLE + 0.01), breaker
+
+
+def test_cruise_starts_over_after_a_stop():
+    c = make()
+    _cruise_run(c, 80)
+    c.on_sign(ev("STOP"))
+    assert c.update(LANE, 0.0, STRAIGHT).action == "STOP"
+    run(c, config.STOP_WAIT_FRAMES)
+    cmds = _cruise_run(c, config.CRUISE_AFTER_FRAMES)
+    assert all(x.throttle < config.BASE_THROTTLE + 0.01 for x in cmds if x.action == "PID")   # 다시 출발한 뒤 1초는 평소 세기
+
+
+def test_cruise_off_when_zero(monkeypatch):
+    monkeypatch.setattr(config, "CRUISE_THROTTLE", 0.0)
+    c = make()
+    cmds = _cruise_run(c, 100)
+    assert max(x.throttle for x in cmds) < config.BASE_THROTTLE + 0.01
