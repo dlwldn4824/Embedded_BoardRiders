@@ -5,22 +5,12 @@
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from drive import config  # noqa: E402
 from drive.controller import Controller  # noqa: E402
 from drive.signs import SignEvent, SignInterpreter  # noqa: E402
 from drive.vision import INTERSECTION, LANE, LOST, ONE_SIDE  # noqa: E402
-
-
-@pytest.fixture(autouse=True)
-def _pivot_turn(monkeypatch):
-    """아래 회전 시험들은 언제 돌기 시작하고 끝내는지(프레임 수)를 예전 회전(안쪽 바퀴 정지) 기준으로 본다.
-    제자리 회전(TURN_SPIN_INNER)은 그 시점에 더 가는 프레임과 정지 프레임만 더하므로, 여기서는 끄고 따로 시험한다
-    (test_turn_spins_in_place_after_going_further_and_stopping)."""
-    monkeypatch.setattr(config, "TURN_SPIN_INNER", None)
 
 
 def make():
@@ -1888,29 +1878,3 @@ def test_cruise_off_when_zero(monkeypatch):
     c = make()
     cmds = _cruise_run(c, 100)
     assert max(x.throttle for x in cmds) < config.BASE_THROTTLE + 0.01
-
-
-def _spin_cmds(c, n=40):
-    """표지판 좌회전 -> 교차로에서 진입 직진 -> 회전. 진입 프레임 수와 회전 구간 명령을 돌려준다."""
-    c.on_sign(ev("TURN", "LEFT"))
-    entry = 0
-    for _ in range(400):
-        c.update(INTERSECTION, None)
-        if c._turn is not None and c._turn[1] == "SPIN":
-            break
-        entry += 1
-    assert c._turn is not None and c._turn[1] == "SPIN"
-    return entry, [c.update(INTERSECTION, None) for _ in range(n)]
-
-
-def test_turn_spins_in_place_after_going_further_and_stopping(monkeypatch):
-    monkeypatch.setattr(config, "TURN_SPIN_INNER", None)
-    base_entry, base = _spin_cmds(make())
-    assert all(x.inner is None and x.throttle > 0 for x in base)       # 예전 방식: 안쪽 바퀴 정지, 바로 돈다
-    monkeypatch.setattr(config, "TURN_SPIN_INNER", -0.30)
-    entry, cmds = _spin_cmds(make())
-    assert entry == base_entry + config.TURN_SPIN_ENTRY_EXTRA           # 그만큼 더 직진한다
-    pause = config.TURN_SPIN_PAUSE_FRAMES
-    assert all(x.throttle == 0.0 and x.steering == 0.0 and x.action == "TURN" for x in cmds[:pause])   # 돌기 전에 선다
-    spin = cmds[pause:pause + 10]
-    assert all(x.inner == -0.30 and x.throttle >= config.TURN_THROTTLE and x.steering == -config.TURN_STEERING for x in spin)
