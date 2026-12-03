@@ -37,6 +37,52 @@ def _kernel(k):
     return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
 
 
+def red_line_y(bgr, cfg):
+    """화면 아래쪽 도로 위에 가로로 긴 가는 빨간 줄(정지선 테이프)이 있으면 그 세로 위치(0~1, 위가 0)를, 없으면 None.
+    빨강: 색상 0~10 또는 165~ , 채도 40 이상, 밝기 55 이상, R 이 G·B 보다 15 이상 크다 (실차 정지선은 저채도 분홍빛 빨강).
+    FINISH_COLOR_ROWS 사이의 행 중 빨간 화소가 폭의 FINISH_COLOR_MIN_ROW 이상인 행들을 이어 붙여, 두께가
+    FINISH_COLOR_MAX_THICK 이하이고 좌우 길이가 FINISH_COLOR_MIN_SPAN 이상이면 정지선이다 (두꺼운 빨간 물체는 아니다).
+    줄 바로 위·아래(각 4줄)가 어두운 도로여야 한다 (평균 밝기 FINISH_COLOR_MAX_AROUND_V 이하). 실차 run_20261203_183016:
+    차를 들어 옮기는 손이 화면 아래를 가려 정지선으로 잡혔다 (손 주변 밝기 128~151, 정지선 주변 69~108).
+    bgr 은 바로 세운(flip 한) 카메라 프레임."""
+    h, w = bgr.shape[:2]
+    lo, hi = getattr(cfg, "FINISH_COLOR_ROWS", (0.50, 0.93))
+    a, z = int(lo * h), int(hi * h)
+    pad_a, pad_z = max(0, a - 8), min(h, z + 8)          # 위·아래 밝기를 보려고 조금 넓게 자른다
+    big = bgr[pad_a:pad_z]
+    hsv_big = cv2.cvtColor(big, cv2.COLOR_BGR2HSV)
+    off = a - pad_a
+    hsv = hsv_big[off:off + (z - a)]
+    roi = big[off:off + (z - a)]
+    hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    b, g, r = (roi[..., i].astype(np.int16) for i in range(3))
+    m = ((hue <= 10) | (hue >= 165)) & (sat >= 40) & (val >= 55) & (r >= g + 15) & (r >= b + 15)
+    rows = np.where(m.sum(axis=1) >= getattr(cfg, "FINISH_COLOR_MIN_ROW", 0.25) * w)[0]
+    if len(rows) == 0:
+        return None
+    max_thick = max(3, getattr(cfg, "FINISH_COLOR_MAX_THICK", 0.06) * h)
+    max_v = getattr(cfg, "FINISH_COLOR_MAX_AROUND_V", 0)
+    v_big = hsv_big[..., 2]
+    start = prev = rows[0]
+    for y in list(rows[1:]) + [None]:
+        if y is not None and y - prev <= 2:
+            prev = y
+            continue
+        if prev - start + 1 <= max_thick:
+            xs = np.where(m[start:prev + 1].any(axis=0))[0]
+            x0, x1 = xs.min(), xs.max()
+            if x1 - x0 >= getattr(cfg, "FINISH_COLOR_MIN_SPAN", 0.30) * w:
+                s, e = start + off, prev + off                 # hsv_big 기준 행
+                up = v_big[max(0, s - 6):max(0, s - 2), x0:x1 + 1]
+                dn = v_big[e + 3:e + 7, x0:x1 + 1]
+                dark = not max_v or all(band.size == 0 or band.mean() <= max_v for band in (up, dn))
+                if dark:
+                    return (a + (start + prev) / 2.0) / h
+        if y is not None:
+            start = prev = y
+    return None
+
+
 def green_mask(bgr, a_thr, open_k=0, close_k=0):
     """LAB a* < a_thr 인 픽셀을 255로. 열기로 노이즈를, 닫기로 녹색 위 구멍을 정리한다."""
     a = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)[:, :, 1]

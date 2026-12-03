@@ -34,7 +34,7 @@ import numpy as np
 from drive import config
 from drive import vision
 from drive.controller import Command, Controller, near_error, real_openings, band_edges, edge_status, pair_error, far_wall
-from drive.signs import NullSignDetector, SignInterpreter, SignWorker
+from drive.signs import NullSignDetector, SignEvent, SignInterpreter, SignWorker
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -388,6 +388,7 @@ class Runner:
         self.cmd = Command()
         self.wheels = (0.0, 0.0)
         self.last_fid = None
+        self._red_line_run = 0      # 정지선 색 검출(FINISH_COLOR)이 연속으로 켜진 프레임
         self.fps = 0.0
         self.proc_ms = 0.0
         self.banner = None
@@ -417,6 +418,17 @@ class Runner:
                 self._save_sign_shot(upright, ev, frame.fid)
             self.last_sign = (f"{ev.cls} {ev.conf:.2f}", time.monotonic())
             ctrl.on_sign(ev)
+        if getattr(cfg, "FINISH_COLOR", False) and ctrl._finish_frames is None:
+            # 정지선 색 검출: 표지판 모델이 정지선을 못 봐도 화면 아래 가는 빨간 줄이 이어 보이면 FINISH 로 알린다 (config 설명).
+            # 출발선은 컨트롤러가 FINISH_ARM_FRAMES 전이라 무시한다
+            y = vision.red_line_y(upright, cfg)
+            self._red_line_run = self._red_line_run + 1 if y is not None else 0
+            if self._red_line_run == getattr(cfg, "FINISH_COLOR_FRAMES", 2):
+                y2 = y * cfg.CAMERA_SIZE[1]
+                ev = SignEvent("FINISH", None, "red_line_color", 1.0, frame.fid, (0.0, y2 - 4.0, float(cfg.CAMERA_SIZE[0]), y2))
+                print(f"[sign] {ev}")
+                notes.append(f"finish line (color) y {y:.2f}")
+                ctrl.on_sign(ev)
 
         self.cmd = ctrl.update(res.state, res.error, band_edges(res), near_error(res, cfg), real_openings(res, cfg), res.ahead_green,
                                [b.learned for b in res.bands], edge_status(res, cfg), pair=pair_error(res, cfg),

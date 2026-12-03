@@ -132,6 +132,70 @@ def test_red_light_far_inside_intersection_still_passes_through():
     assert set(acts) == {"CROSS"} and c.pending_turn == "STRAIGHT" and not c._red_right
 
 
+def test_red_light_right_turn_is_never_a_blocked_t_end():
+    """빨간불 뒤 우회전은 앞 테두리 초록 비율이 높아도 막힌 T자로 보지 않고 보통 교차로 진입(TURN_ENTRY_FRAMES)으로 돈다
+    (실차 run_20261201_192015: 앞 테두리 0.62 로 막힌 T자가 돼 6초 직진 뒤 건너편 블록 앞에서 돌아 선을 밟음)."""
+    n = config.RED_RIGHT_STOP_FRAMES
+    c = make()
+    c.on_sign(ev("TURN", "STRAIGHT"))
+    c.on_sign(ev("LIGHT", "RED"))
+    run(c, 10)
+    for _ in range(n + 1):
+        c.update(INTERSECTION, None, ["--", "--", "--"], ahead=0.9, widths=[264, 250, 240])
+    assert c._turn[0] == "RIGHT" and c._turn[3] == config.TURN_ENTRY_FRAMES and not c._tend
+    assert "막힌" not in c.turn_started[1]
+
+
+def test_stop_sign_still_in_view_after_leaving_is_ignored():
+    """정지 표지판에 섰다 출발한 뒤에도 같은 표지판이 계속 보이는 동안(STOP 이벤트가 계속 옴)은 다시 서지 않는다
+    (실차 run_20261201_192015 / 194952: 출발 5초 뒤 아직 보이는 표지판에 한 번 더 섬). 안 보이고 STOP_IGNORE_FRAMES 지나면 다시 받는다."""
+    c = make()
+    c.on_sign(ev("STOP"))
+    acts = run(c, config.STOP_WAIT_FRAMES + 1)
+    for _ in range(3):                                   # 출발한 뒤에도 표지판이 보인다 (쿨다운마다 STOP)
+        acts += run(c, config.STOP_IGNORE_FRAMES - 10)
+        c.on_sign(ev("STOP"))
+    acts += run(c, 5)
+    assert acts.count("STOP") == config.STOP_WAIT_FRAMES and acts[-1] == "PID"
+    run(c, config.STOP_IGNORE_FRAMES + 1)                # 표지판이 안 보인 지 오래: 다음 정지 표지판은 받는다
+    c.on_sign(ev("STOP"))
+    assert run(c, 1) == ["STOP"]
+
+
+def test_stop_sign_counts_only_when_close():
+    """정지 표지판은 68px 부터 센다: 실차에서 43px(멀리)에서 먼저 섰고, 원한 자리는 68~72px 이었다."""
+    for h, fires in ((43, False), (60, False), (72, True)):
+        it = SignInterpreter(config)
+        evs = it([det("stop", 10, h=h)]) + it([det("stop", 14, h=h)])
+        assert any(e.kind == "STOP" for e in evs) == fires, h
+
+
+def test_red_line_color_finds_thin_red_tape_near_bottom():
+    """정지선 색 검출: 화면 아래 도로 위 가로로 긴 가는 빨간 줄만 찾는다. 두꺼운 빨간 물체, 위쪽(배경) 빨강, 짧은 빨강은 아니다.
+    색은 실차 정지선 화소(BGR 105,104,143 / 64,64,82 근처의 저채도 빨강)를 쓴다."""
+    import numpy as np
+    from drive.vision import red_line_y
+    road = np.full((240, 320, 3), 40, np.uint8)
+    img = road.copy()
+    img[205:209, 70:260] = (105, 104, 150)              # 가는 정지선 (y 0.86)
+    y = red_line_y(img, config)
+    assert y is not None and abs(y - 207 / 240) < 0.02
+    thick = road.copy()
+    thick[150:220, 60:280] = (40, 40, 160)              # 신호등 몸체처럼 두꺼운 빨강
+    assert red_line_y(thick, config) is None
+    high = road.copy()
+    high[60:63, 40:280] = (105, 104, 150)               # 화면 위쪽(배경)
+    assert red_line_y(high, config) is None
+    short = road.copy()
+    short[205:208, 150:190] = (105, 104, 150)           # 짧은 빨강
+    assert red_line_y(short, config) is None
+    assert red_line_y(road, config) is None
+    hand = road.copy()
+    hand[170:230, 40:300] = (150, 170, 210)             # 차를 옮기는 손 (밝은 살색)
+    hand[198:202, 50:290] = (105, 104, 170)             # 손 안의 붉은 줄무늬
+    assert red_line_y(hand, config) is None             # 줄 위·아래가 어두운 도로가 아니다 (run_20261203_183016 73초)
+
+
 def test_red_light_stops_at_crosswalk_until_green(monkeypatch):
     monkeypatch.setattr(config, "RED_RIGHT_TURN", False)   # 예전 규칙: 초록불·꺼짐까지 선다
     c = make()
@@ -231,18 +295,24 @@ def test_red_confirmed_just_after_entering_intersection_stops_there(monkeypatch)
 
 def test_wide_road_left_turn_pivots_earlier_after_far_corner():
     """넓은 바깥 도로에서 시작한 좌회전은 건너편 모서리에 맞춘 회전 시점을 ENTRY_SYNC_WIDE_LEFT_ADJ 만큼 당긴다
-    (실차 run_20261130_230835: 섬이 가까운 띠에 닿은 채 돌아 2초 동안 초록만 보며 밀었다). 우회전·좁은 길은 그대로."""
-    def entry_after_mid_corner(direction, mid_w):
+    (실차 run_20261130_230835: 섬이 가까운 띠에 닿은 채 돌아 2초 동안 초록만 보며 밀었다). 넓은 길 우회전은 반대로
+    ENTRY_SYNC_WIDE_RIGHT_ADJ 만큼 늦춘다 (실차 run_20261203_183936 첫 우회전: 살짝 일찍 돌아 선을 밟음).
+    빨간불 뒤 우회전과 좁은 길 회전은 그대로."""
+    def entry_after_mid_corner(direction, mid_w, red=False):
         c = make()
         c._widths = [264, mid_w, 240]
         c._start_turn(direction, 100, "교차로", ["--", "--", "LR"])
+        c._red_right = red
         side = "L" if direction == "LEFT" else "R"
         c._edge_back[(1, side)] = 0                 # 건너편 모서리가 중간 띠에 방금 다시 보임
         c._turning(INTERSECTION, 0.0, ["--", "L-" if side == "L" else "-R", "LR"])
         return c._turn[3]
     k = config.ENTRY_SYNC_MID
     assert entry_after_mid_corner("LEFT", 250) == 1 + max(0, k + config.ENTRY_SYNC_WIDE_LEFT_ADJ)
-    assert entry_after_mid_corner("RIGHT", 250) == 1 + k
+    assert entry_after_mid_corner("RIGHT", 250) == 1 + k + config.ENTRY_SYNC_WIDE_RIGHT_ADJ
+    assert entry_after_mid_corner("RIGHT", 250, red=True) == 1 + k + config.ENTRY_SYNC_RED_RIGHT_ADJ
+    assert entry_after_mid_corner("RIGHT", 189, red=True) == 1 + k + config.ENTRY_SYNC_RED_RIGHT_ADJ
+    assert entry_after_mid_corner("RIGHT", 189) == 1 + k
     assert entry_after_mid_corner("LEFT", 189) == 1 + k
 
 

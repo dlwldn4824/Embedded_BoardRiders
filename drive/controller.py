@@ -351,6 +351,10 @@ class Controller:
             # 이미 서 있거나 막 출발했으면 같은 표지판을 다시 본 것이다 (차 앞에 그대로 보인다)
             if not (self._wait and self._wait[0] == "STOP") and self._stop_ignore == 0:
                 self._wait = ["STOP", cfg.STOP_WAIT_FRAMES]
+            elif self._stop_ignore:
+                # 출발한 뒤에도 같은 표지판이 계속 보이는 동안은 무시를 늘린다 (안 보이고 STOP_IGNORE_FRAMES 지나야 다시 받는다).
+                # 실차 run_20261201_192015 / 194952: 섰다 출발하고 5초 뒤 아직 보이는 같은 표지판에 한 번 더 섰다
+                self._stop_ignore = getattr(cfg, "STOP_IGNORE_FRAMES", 0)
         elif ev.kind == "LIGHT":
             # 신호등은 커서 멀리서도 빨간불이 확정된다. 보자마자 서면 횡단보도 한참 앞에서 섰다 (실차).
             # 그래서 빨간불은 기억만 해 두고, 차 바로 앞 횡단보도(CROSSWALK)가 같이 보일 때 선다
@@ -768,8 +772,16 @@ class Controller:
                 # 같은 자리에서 돌게 된다. 실차는 규칙마다 진입 길이가 달라 같은 옆길을 일찍도 늦게도 돌았다
                 side = "R" if direction == "RIGHT" else "L"
                 late_max = getattr(cfg, "ENTRY_SYNC_LATE_MAX", 40)
-                # 넓은 바깥 도로 좌회전은 건너편 모서리에 맞춘 회전 시점을 ENTRY_SYNC_WIDE_LEFT_ADJ 프레임 당긴다 (config 설명)
-                adj = getattr(cfg, "ENTRY_SYNC_WIDE_LEFT_ADJ", 0) if direction == "LEFT" and getattr(self, "_turn_wide", False) else 0
+                # 건너편 모서리에 맞춘 회전 시점 보정 (config 설명): 빨간불 뒤 우회전은 ENTRY_SYNC_RED_RIGHT_ADJ 프레임 늦추고,
+                # 넓은 바깥 도로 좌회전은 ENTRY_SYNC_WIDE_LEFT_ADJ 프레임 당기고, 넓은 바깥 도로 우회전은 ENTRY_SYNC_WIDE_RIGHT_ADJ 늦춘다
+                adj = 0
+                if direction == "RIGHT" and getattr(self, "_red_right", False):
+                    adj = getattr(cfg, "ENTRY_SYNC_RED_RIGHT_ADJ", 0)
+                elif getattr(self, "_turn_wide", False):
+                    if direction == "LEFT":
+                        adj = getattr(cfg, "ENTRY_SYNC_WIDE_LEFT_ADJ", 0)
+                    else:
+                        adj = getattr(cfg, "ENTRY_SYNC_WIDE_RIGHT_ADJ", 0)
                 bands = [(0, getattr(cfg, "ENTRY_SYNC_NEAR", 9)), (1, getattr(cfg, "ENTRY_SYNC_MID", 27))]
                 if getattr(cfg, "ENTRY_SYNC_FAR", None) is not None:
                     # 건너편 모서리가 먼 띠에 다시 보인 뒤 ENTRY_SYNC_FAR 프레임에도 돈다 (셋 중 가장 이른 때). 막힌 T자 회전이
@@ -1025,6 +1037,11 @@ class Controller:
                 # 비율이 기준에 못 미쳐도 막힌 T자로 본다 (실차 run_20261126_122857 84초: 일반 교차로로 40 프레임 만에 돌아
                 # 오른쪽 블록 모서리를 밟음. 같은 T자를 150초에는 막힌 T자로 잡아 잘 돌았다)
                 tend = True
+            if red:
+                # 빨간불 뒤 우회전은 십자 교차로의 우회전이라 막힌 T자로 보지 않는다. 실차 run_20261201_192015 40.3초: 앞 테두리
+                # 0.62 가 넓은 길 기준(0.58)을 넘어 막힌 T자로 잡혀 6초 직진 뒤(최대 90 프레임) 건너편 블록 앞에서 돌아 선을 밟았다.
+                # 보통 교차로 진입(TURN_ENTRY_FRAMES)이면 오른쪽 길 입구 근처(약 2.4초 뒤)에서 돈다
+                tend = False
             # 넓은 바깥 도로(28cm)에서 좁은 옆길(21cm)로 돌 때: 가까운 띠는 반대쪽 경계가 화면 밖이라("--", 우회전이면 "-R")
             # 옆길 입구가 보이자마자 교차로로 잡힌다. 그때 먼 띠까지 회전할 쪽이 열려 있으면 옆길 끝(건너편 블록)이
             # 아직 멀다 -> 먼 띠에 회전할 쪽 경계가 다시 보일 때까지 회전 시작을 미룬다 (sim: 이 경우 20cm 일찍 돌아 모서리를 밟았다)
