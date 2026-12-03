@@ -96,9 +96,9 @@ SLOW_K = -0.4                 # 조향 비례 속도: BASE * (1 - SLOW_K * |stee
 # 회전 표지판을 본 지 CRUISE_SIGN_HOLD_FRAMES 이상. 이 조건이 CRUISE_AFTER_FRAMES 연속이면 프레임마다 CRUISE_RAMP 씩 올리고,
 # 하나라도 깨지면 바로 BASE_THROTTLE 로 돌아간다. 교차로·회전은 프레임 수로 거리를 맞춰 두었으므로 건드리지 않는다.
 # 출발 직후에는 올리지 않는다 (0.35 로 출발하면 Pi 가 꺼졌다). 실차에서는 아직 확인하지 못했다 (2026-12-03)
-CRUISE_THROTTLE = 0.33
+CRUISE_THROTTLE = 0.35          # 0.33 -> 0.35 (2026-12-03): 평소의 약 1.8배. 0.33 으로 달려 본 뒤 조금 더 올림
 CRUISE_AFTER_FRAMES = 20        # 1초
-CRUISE_RAMP = 0.003             # 프레임당 올리는 세기 (0.03 올리는 데 0.5초)
+CRUISE_RAMP = 0.003             # 프레임당 올리는 세기 (0.05 올리는 데 약 0.85초)
 CRUISE_MAX_STEER = 0.08         # OUTER_PUSH_FROM 과 같다: 커브에서 바깥 바퀴를 미는 구간과 겹치지 않는다
 CRUISE_SIGN_HOLD_FRAMES = 40    # 회전 표지판이 보이면 2초 동안은 올리지 않는다 (확정 전에 교차로에 닿지 않게)
 # 모터가 실제로 도는 최소 PWM. 바퀴를 띄우고 `python3 -m drive.motors --sweep`으로
