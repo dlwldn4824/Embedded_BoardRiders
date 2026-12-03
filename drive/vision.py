@@ -85,6 +85,55 @@ class Band:
         return ("L" if self.left is not None else "-") + ("R" if self.right is not None else "-")
 
 
+def find_red_line(img, cfg):
+    """도로 위 빨강 실선(정지선)을 색으로 찾는다. img 는 전처리된 BGR (PROC_SIZE).
+    찾으면 선을 감싼 (x1, y1, x2, y2), 없으면 None.
+
+    빨강 픽셀(R 이 G·B 보다 뚜렷이 큼)이 가로로 RED_LINE_MIN_W 이상 한 덩어리로 이어지고, 얇고, 분홍·보라 쪽이 아니어야 한다.
+    분홍 점선은 끊겨 있어 폭이 모자라고, 차체·옷 같은 덩어리는 좁거나 두껍다 (기준값 근거는 config.RED_LINE_*)."""
+    y0, y1 = cfg.RED_LINE_ROWS
+    roi = img[y0:y1].astype(np.int16)
+    b, g, r = roi[:, :, 0], roi[:, :, 1], roi[:, :, 2]
+    red = ((r - g >= cfg.RED_LINE_RG) & (r - b >= cfg.RED_LINE_RB)).astype(np.uint8)
+    if int(red.sum()) < cfg.RED_LINE_MIN_W:
+        return None
+    red = cv2.morphologyEx(red, cv2.MORPH_CLOSE, np.ones((1, 3), np.uint8))   # 한두 픽셀 빈 곳만 잇는다
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(red, connectivity=8)
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i])
+        if w < cfg.RED_LINE_MIN_W or area > w * cfg.RED_LINE_MAX_THICK:
+            continue
+        m = labels[y:y + h, x:x + w] == i
+        if float(np.median((b - g)[y:y + h, x:x + w][m])) > cfg.RED_LINE_MAX_BG:
+            continue
+        return (x, y0 + y, x + w, y0 + y + h)
+    return None
+
+
+class RedLineWatch:
+    """find_red_line 결과를 프레임마다 받아, 최근 RED_LINE_WINDOW 프레임 중 RED_LINE_HITS 번 보이면 그 상자를 한 번 돌려준다.
+    그 뒤로는 선이 RED_LINE_REARM_FRAMES 프레임 동안 안 보여야 다시 알린다."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._hits = []         # 최근 프레임에서 보였는지
+        self._fired = False
+        self._gone = 0
+
+    def update(self, box):
+        cfg = self.cfg
+        self._hits = (self._hits + [box is not None])[-cfg.RED_LINE_WINDOW:]
+        if self._fired:
+            self._gone = 0 if box is not None else self._gone + 1
+            if self._gone >= cfg.RED_LINE_REARM_FRAMES:
+                self._fired, self._hits = False, []
+            return None
+        if box is not None and sum(self._hits) >= cfg.RED_LINE_HITS:
+            self._fired, self._gone = True, 0
+            return box
+        return None
+
+
 @dataclass
 class VisionResult:
     image: np.ndarray                 # 전처리된 BGR (PROC_SIZE)
