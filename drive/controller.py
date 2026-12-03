@@ -338,15 +338,19 @@ class Controller:
             self._pending_age = 0
         elif ev.kind == "HORN":
             # 한 표지판에 한 번만: 차가 느려 같은 경적 표지판이 몇 초 동안 보여 쿨다운(40)마다 다시 울렸다 (실차 run_20261114_214334: 7번)
+            # 무시하는 동안 또 보이면 무시 시간을 처음부터 다시 센다 (아래 SPEED 와 같은 이유)
             if self._horn_ignore == 0:
                 self._horn_frames = cfg.HORN_FRAMES
-                self._horn_ignore = getattr(cfg, "HORN_IGNORE_FRAMES", 0)
+            self._horn_ignore = getattr(cfg, "HORN_IGNORE_FRAMES", 0)
         elif ev.kind == "SPEED":
-            # 한 표지판에 한 번만: 감속 중이거나 막 끝난 직후에 같은 표지판을 다시 봐도 감속을 다시 켜거나 늘리지 않는다
+            # 한 표지판에 한 번만: 감속 중이거나 막 끝난 직후에 같은 표지판을 다시 봐도 감속을 다시 켜거나 늘리지 않는다.
+            # 무시하는 동안 또 보이면 무시 시간을 처음부터 다시 센다: 표지판은 25px 부터 잡혀 지나갈 때까지 15~20초 보이는데
+            # 무시가 8초에서 끝나, 실차에서 한 표지판에 감속이 2~3번 켜졌다 (2026-12-03). 표지판이 안 보인 지 SPEED_IGNORE_FRAMES 가
+            # 지나야 다음 표지판으로 본다
             if self._speed_ignore == 0:
                 self.speed_scale = float(ev.value)
                 self._speed_frames = cfg.SPEED_FRAMES
-                self._speed_ignore = getattr(cfg, "SPEED_IGNORE_FRAMES", 0)
+            self._speed_ignore = getattr(cfg, "SPEED_IGNORE_FRAMES", 0)
         elif ev.kind == "STOP":
             # 이미 서 있거나 막 출발했으면 같은 표지판을 다시 본 것이다 (차 앞에 그대로 보인다)
             if not (self._wait and self._wait[0] == "STOP") and self._stop_ignore == 0:
@@ -472,6 +476,28 @@ class Controller:
         cfg = self.cfg
         t = cfg.BASE_THROTTLE * self.speed_scale * (1.0 - cfg.SLOW_K * abs(steering))
         return clamp(t, self._min_throttle(), cfg.MAX_THROTTLE)
+
+    def _cruise(self, throttle, state, steering, edges):
+        """곧은 차선 구간에서 바퀴 세기를 CRUISE_THROTTLE 까지 올린다 (조건은 config.CRUISE_THROTTLE 설명).
+        조건이 CRUISE_AFTER_FRAMES 연속으로 맞은 뒤부터 조금씩 올리고, 한 번이라도 깨지면 원래 세기로 돌아간다."""
+        cfg = self.cfg
+        top = getattr(cfg, "CRUISE_THROTTLE", 0.0)
+        ok = (top > throttle and state == LANE and bool(edges) and all(e == "LR" for e in edges)
+              and abs(steering) <= getattr(cfg, "CRUISE_MAX_STEER", 0.08)
+              and self.pending_turn is None and self._turn is None and not self._post_turn
+              and not self._red_on and self.speed_scale == 1.0 and self._finish_frames is None
+              and self._seen_age > getattr(cfg, "CRUISE_SIGN_HOLD_FRAMES", 40))
+        if getattr(self, "_cruise_tick", None) != self._ticks - 1:
+            self._cruise_ok, self._cruise_add = 0, 0.0   # 직전 프레임이 차선 주행이 아니었다 (정지·교차로·회전 뒤)
+        self._cruise_tick = self._ticks
+        if not ok:
+            self._cruise_ok, self._cruise_add = 0, 0.0
+            return throttle
+        self._cruise_ok += 1
+        if self._cruise_ok <= getattr(cfg, "CRUISE_AFTER_FRAMES", 20):
+            return throttle
+        self._cruise_add = min(top - throttle, self._cruise_add + getattr(cfg, "CRUISE_RAMP", 0.003))
+        return throttle + self._cruise_add
 
     def _outer_push(self, throttle, steering):
         """차선 주행 조향이 OUTER_PUSH_FROM 이상이면 바깥 바퀴 세기를 OUTER_PUSH_MIN 쪽으로 올린다 (OUTER_PUSH_FULL 에서 다 올림).
@@ -1250,6 +1276,7 @@ class Controller:
         widths: 비전이 띠별로 익힌 도로 폭(px, 320 기준). 넓은 바깥 도로(28cm)인지 가리는 데 쓴다.
         pair: pair_error() 값. 회전 규칙 없이 교차로를 직진할 때 라인트레이싱에 쓴다.
         wall: far_wall() 값. 막힌 T자 끝 회전의 회전 시점에 쓴다."""
+        self._ticks = getattr(self, "_ticks", 0) + 1
         self._widths = widths
         self._pair = pair
         self._status = status
@@ -1482,6 +1509,8 @@ class Controller:
                         self._steer_i = 0.0
                     throttle = self.throttle_for(steering)
                     centering = self._center_first(state, near if near is not None else error, edges)
+                    if not centering:
+                        throttle = self._cruise(throttle, state, steering, edges)
                     if centering:
                         # 도로 가운데에서 벗어나 있으면 (가장자리로 가면 표지판이 화면 밖으로 빠진다) 앞으로 가는 것보다
                         # 가운데로 돌아오는 것을 먼저 한다: 천천히 가면서 조향을 키운다. 가운데에 오면 원래 속도로

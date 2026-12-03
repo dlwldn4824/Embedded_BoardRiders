@@ -90,6 +90,17 @@ CENTER_K = 1.0                 # 차 위치의 치우침을 조향에 더하는 
 CENTER_THROTTLE = 0.28          # MIN_THROTTLE. 이보다 낮으면 바퀴가 멈춘다
 BASE_THROTTLE = 0.3            # 0.35 는 출발 때 Pi 가 꺼졌다. 커브는 SLOW_K 로 바깥 바퀴를 더 밀어 보완
 SLOW_K = -0.4                 # 조향 비례 속도: BASE * (1 - SLOW_K * |steering|). 음수면 커브에서 바깥 바퀴가 빨라져 더 빨리 돈다
+# 곧은 차선 구간에서만 바퀴 세기를 BASE_THROTTLE 에서 이 값까지 올린다 (주행 시간 단축). 0 이면 끔.
+# 바퀴 속도는 (세기 - 0.24) 에 비례한다: 0.33 은 평소(0.30)의 1.5배, 0.36 은 2배.
+# 올리는 조건: 상태 LANE, 세 띠 모두 양쪽 경계, 조향 CRUISE_MAX_STEER 이하, 예약된 회전·회전 직후·빨간불·서행·정지선 처리 중이 아님,
+# 회전 표지판을 본 지 CRUISE_SIGN_HOLD_FRAMES 이상. 이 조건이 CRUISE_AFTER_FRAMES 연속이면 프레임마다 CRUISE_RAMP 씩 올리고,
+# 하나라도 깨지면 바로 BASE_THROTTLE 로 돌아간다. 교차로·회전은 프레임 수로 거리를 맞춰 두었으므로 건드리지 않는다.
+# 출발 직후에는 올리지 않는다 (0.35 로 출발하면 Pi 가 꺼졌다). 실차에서는 아직 확인하지 못했다 (2026-12-03)
+CRUISE_THROTTLE = 0.33
+CRUISE_AFTER_FRAMES = 20        # 1초
+CRUISE_RAMP = 0.003             # 프레임당 올리는 세기 (0.03 올리는 데 0.5초)
+CRUISE_MAX_STEER = 0.08         # OUTER_PUSH_FROM 과 같다: 커브에서 바깥 바퀴를 미는 구간과 겹치지 않는다
+CRUISE_SIGN_HOLD_FRAMES = 40    # 회전 표지판이 보이면 2초 동안은 올리지 않는다 (확정 전에 교차로에 닿지 않게)
 # 모터가 실제로 도는 최소 PWM. 바퀴를 띄우고 `python3 -m drive.motors --sweep`으로
 # 실측해서 넣는다. 배터리 전압에 따라 달라진다.
 MIN_THROTTLE = 0.28           # 0.25 는 실차에서 교차로 감속 중 바퀴가 멈췄다 (손으로 밀어 주면 다시 감)

@@ -351,6 +351,34 @@ def test_speed_sign_seen_again_does_not_extend():
     assert c.update(LANE, 0.0).throttle < base
 
 
+def test_speed_sign_in_view_for_long_slows_only_once():
+    """표지판이 20초 동안 보여 쿨다운(40프레임)마다 이벤트가 와도 감속은 한 번이다 (실차: 한 표지판에 2~3번 감속)."""
+    c = make()
+    base = c.update(LANE, 0.0).throttle
+    slow = 0
+    for i in range(400):                   # 20초
+        if i % config.SIGN_COOLDOWN_FRAMES == 0:
+            c.on_sign(ev("SPEED", 0.2))
+        slow += c.update(LANE, 0.0).throttle < base
+    assert slow == config.SPEED_FRAMES - 1   # 감속은 처음 1초뿐 (마지막 프레임에 원래 속도로 돌아온다)
+    run(c, config.SPEED_IGNORE_FRAMES)       # 표지판이 안 보인 지 8초
+    c.on_sign(ev("SPEED", 0.2))              # 다음 표지판 -> 다시 감속
+    assert c.update(LANE, 0.0).throttle < base
+
+
+def test_horn_sign_in_view_for_long_sounds_only_once():
+    c = make()
+    on = 0
+    for i in range(600):                   # 30초 (HORN_IGNORE_FRAMES 10초보다 길게)
+        if i % config.SIGN_COOLDOWN_FRAMES == 0:
+            c.on_sign(ev("HORN"))
+        on += bool(c.update(LANE, 0.0).horn)
+    assert on == config.HORN_FRAMES
+    run(c, config.HORN_IGNORE_FRAMES)
+    c.on_sign(ev("HORN"))
+    assert c.update(LANE, 0.0).horn
+
+
 def test_finish_ignored_right_after_start():
     c = make()
     c.on_sign(ev("FINISH"))
@@ -1784,3 +1812,69 @@ def test_edge_status_marks_real_opening_and_out_of_frame():
                                  band(None, None, 320),    # 0 / 320: 화면 밖 -> 모름
                                  band(60, 250, 200)])
     assert edge_status(res, config) == ["SO", "SU", "OO", "UU", "SS"]
+
+
+STRAIGHT = ["LR", "LR", "LR"]
+
+
+def _cruise_run(c, n, error=0.0, edges=STRAIGHT):
+    return [c.update(LANE, error, edges) for _ in range(n)]
+
+
+def test_cruise_raises_speed_on_a_straight_after_a_second():
+    c = make()
+    cmds = _cruise_run(c, config.CRUISE_AFTER_FRAMES)
+    base = cmds[-1].throttle
+    assert all(abs(x.throttle - base) < 1e-9 for x in cmds)          # 출발 뒤 1초는 그대로
+    cmds = _cruise_run(c, 40)
+    ts = [x.throttle for x in cmds]
+    assert all(b - a <= config.CRUISE_RAMP + 1e-9 for a, b in zip([base] + ts, ts))   # 조금씩 올린다
+    assert abs(ts[-1] - config.CRUISE_THROTTLE) < 1e-9
+    assert all(x.action == "PID" for x in cmds)
+
+
+def test_cruise_drops_at_once_when_the_road_is_not_straight():
+    for breaker in ("edges", "steer", "pending", "seen", "red", "slow"):
+        c = make()
+        _cruise_run(c, 80)
+        assert abs(c.update(LANE, 0.0, STRAIGHT).throttle - config.CRUISE_THROTTLE) < 1e-9
+        if breaker == "edges":
+            t = c.update(LANE, 0.0, ["LR", "LR", "L-"]).throttle
+        elif breaker == "steer":
+            x = c.update(LANE, 0.6, STRAIGHT)
+            assert abs(x.steering) > config.CRUISE_MAX_STEER
+            c2 = make()
+            t, base = x.throttle, c2.update(LANE, 0.6, STRAIGHT).throttle
+            assert abs(t - base) < 1e-9
+            continue
+        elif breaker == "pending":
+            c.pending_turn = "LEFT"
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        elif breaker == "seen":
+            c.on_sign(ev("TURN_SEEN", "LEFT"))
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        elif breaker == "red":
+            c._red_on = True
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        else:
+            c.on_sign(ev("SPEED", 0.2))
+            t = c.update(LANE, 0.0, STRAIGHT).throttle
+        # 예약된 회전이 있으면 설 자리가 바뀌어 바깥 바퀴 밀기(0.37)가 켜질 수 있다: 세기 대신 순항 올림이 꺼졌는지를 본다
+        assert c._cruise_add == 0.0 and (breaker == "pending" or t < config.BASE_THROTTLE + 0.01), breaker
+
+
+def test_cruise_starts_over_after_a_stop():
+    c = make()
+    _cruise_run(c, 80)
+    c.on_sign(ev("STOP"))
+    assert c.update(LANE, 0.0, STRAIGHT).action == "STOP"
+    run(c, config.STOP_WAIT_FRAMES)
+    cmds = _cruise_run(c, config.CRUISE_AFTER_FRAMES)
+    assert all(x.throttle < config.BASE_THROTTLE + 0.01 for x in cmds if x.action == "PID")   # 다시 출발한 뒤 1초는 평소 세기
+
+
+def test_cruise_off_when_zero(monkeypatch):
+    monkeypatch.setattr(config, "CRUISE_THROTTLE", 0.0)
+    c = make()
+    cmds = _cruise_run(c, 100)
+    assert max(x.throttle for x in cmds) < config.BASE_THROTTLE + 0.01
