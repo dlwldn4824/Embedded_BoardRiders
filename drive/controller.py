@@ -635,6 +635,7 @@ class Controller:
         self._last_view = None
         self._turn = [direction, "ENTRY", 0, entry_frames or self.cfg.TURN_ENTRY_FRAMES]
         self._entry_hold = 0
+        self._spin_at = None
         self._sync_ok = not any(k in why for k in ("막힌", "막혀", "직진이 안 끝나"))
         # 넓은 바깥 도로 옆길 회전(커브 직후에 나오는 곳)만 진입 직진 중 차선을 약하게 따라간다 (ENTRY_STEER_GAIN)
         self._entry_follow = why.startswith("넓은 길") or "넓은 길" in why
@@ -777,6 +778,12 @@ class Controller:
         cfg = self.cfg
         direction, phase, n, entry = self._turn
         self._turn[2] += 1
+        if phase == "ENTRY" and getattr(self, "_spin_at", None) is not None:
+            # 돌 자리는 이미 정해졌다: 제자리 회전을 위해 조금 더 곧게 가는 중
+            if n + 1 >= self._spin_at:
+                self._spin_at = None
+                self._turn[1:3] = ["SPIN", 0]
+            return Command(throttle=self._slow(cfg.INTERSECTION_THROTTLE), steering=0.0, action="TURN")
         if phase == "ENTRY":
             side_wall = getattr(cfg, "TEND_SIDE_WALL", False) and \
                 getattr(self, "_wall", None) == ("R" if direction == "RIGHT" else "L")
@@ -817,6 +824,13 @@ class Controller:
                         self._entry_hold += 1
                         entry = self._turn[3] = n + 2
             if n + 1 >= entry:
+                # 제자리 회전(TURN_SPIN_INNER)이면 차 중심이 앞으로 밀리지 않으므로, 예전에 돌기 시작하던 자리에서
+                # TURN_SPIN_ENTRY_EXTRA 프레임 더 곧게 간 뒤 돈다 (위 if phase == "ENTRY" 첫머리에서 센다)
+                extra = getattr(cfg, "TURN_SPIN_ENTRY_EXTRA", 0) \
+                    if getattr(cfg, "TURN_SPIN_INNER", None) is not None and not self._seek else 0
+                if extra > 0:
+                    self._spin_at = n + 1 + extra
+                    return Command(throttle=self._slow(cfg.INTERSECTION_THROTTLE), steering=0.0, action="TURN")
                 self._turn[1:3] = ["ARC" if self._seek else "SPIN", 0]
             # 차선이 보이면 직진하는 동안에도 약하게 차선을 따라 차를 바로 세운다. 커브를 막 나와 비스듬한 채 조향 0 으로 가면
             # 그 각도대로 돌아 회전이 어긋났다 (실차 1129: 곧게 들어오면 잘 도는데 커브 뒤에는 이상하게 돎)
@@ -878,8 +892,16 @@ class Controller:
                     if near_aligned or n + 1 >= getattr(cfg, "TURN_SPIN_HARD_MAX_FRAMES", 200):
                         self._turn[1:3] = ["EXIT", 0]
             s = cfg.TURN_STEERING if direction == "RIGHT" else -cfg.TURN_STEERING
+            spin_inner = getattr(cfg, "TURN_SPIN_INNER", None)
+            pause = getattr(cfg, "TURN_SPIN_PAUSE_FRAMES", 0) if spin_inner is not None else 0
+            if self._turn is not None and self._turn[1] == "SPIN" and n < pause:
+                self._stuck, self._last_view = 0, None
+                return Command(throttle=0.0, steering=0.0, action="TURN")   # 돌기 전에 잠깐 선다
             thr = self._spin_throttle(error, edges, n)
-            return Command(throttle=thr, steering=s, action="TURN", inner=self._kick_inner)
+            if spin_inner is not None and n < pause + getattr(cfg, "TURN_STUCK_FRAMES", 8):
+                self._stuck = 0     # 선 뒤 바퀴 세기가 다시 올라오는 동안은 화면이 그대로여도 멈춘 것으로 보지 않는다
+            inner = self._kick_inner if self._kick_inner is not None else spin_inner
+            return Command(throttle=thr, steering=s, action="TURN", inner=inner)
         # EXIT
         if state in PID_STATES:
             self._turn = None
