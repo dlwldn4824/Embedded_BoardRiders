@@ -34,7 +34,7 @@ import numpy as np
 from drive import config
 from drive import vision
 from drive.controller import Command, Controller, near_error, real_openings, band_edges, edge_status, pair_error, far_wall
-from drive.signs import NullSignDetector, SignInterpreter, SignWorker
+from drive.signs import NullSignDetector, SignEvent, SignInterpreter, SignWorker
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -381,6 +381,7 @@ class Runner:
         self.gui = not args.no_gui
         self.detector = vision.LaneDetector(cfg, flip=not self.offline or args.flip)
         self.ctrl = Controller(cfg)
+        self.red_line = vision.RedLineWatch(cfg) if getattr(cfg, "RED_LINE_BY_COLOR", False) else None
         self.show_mask = args.show_mask
         self.playback_paused = False
         self.step = False
@@ -417,6 +418,17 @@ class Runner:
                 self._save_sign_shot(upright, ev, frame.fid)
             self.last_sign = (f"{ev.cls} {ev.conf:.2f}", time.monotonic())
             ctrl.on_sign(ev)
+
+        if self.red_line is not None:   # 정지선(빨강 실선)은 색으로도 찾는다. 모델과 같은 FINISH 이벤트로 넘긴다
+            line = self.red_line.update(None if res.dark else vision.find_red_line(res.image, cfg))
+            if line is not None:
+                sx, sy = cfg.CAMERA_SIZE[0] / cfg.PROC_SIZE[0], cfg.CAMERA_SIZE[1] / cfg.PROC_SIZE[1]
+                ev = SignEvent("FINISH", None, "red_line", 1.0, frame.fid,
+                               box=(line[0] * sx, line[1] * sy, line[2] * sx, line[3] * sy))
+                print(f"[sign] {ev} (색 검출, y2={ev.box[3]:.0f})")
+                notes.append("sign red_line 1.00 color")
+                self.last_sign = ("red_line color", time.monotonic())
+                ctrl.on_sign(ev)
 
         self.cmd = ctrl.update(res.state, res.error, band_edges(res), near_error(res, cfg), real_openings(res, cfg), res.ahead_green,
                                [b.learned for b in res.bands], edge_status(res, cfg), pair=pair_error(res, cfg),
